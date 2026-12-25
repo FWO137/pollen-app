@@ -3,7 +3,7 @@ import { state, currentLoc, forecastLocationKey } from './state.mjs';
 import { clearRawCaches } from './api.mjs';
 import { loadCache, loadSymptoms } from './storage.mjs';
 import { loadData } from './forecast.mjs';
-import { requestGeo } from './location.mjs';
+import { initLocationDialog, requestGeo } from './location.mjs';
 import { render, renderDayTabs, syncTabs } from './ui/forecast.mjs';
 import { renderSymptomSection, saveTodaySymptom } from './ui/symptoms.mjs';
 import { renderTrendView } from './ui/trend.mjs';
@@ -11,7 +11,17 @@ import { loadTrend } from './history.mjs';
 import { initTheme, initAllergens } from './settings.mjs';
 import { initNotifyUI, syncPushSubscription } from './push.mjs';
 
+import { initHealthUI } from './ui/health.mjs';
+
 export function init() {
+  initLocationDialog();
+  initHealthUI();
+  document.getElementById('summary').addEventListener('click', e => {
+    if (!e.target.closest('#refreshDataBtn')) return;
+    clearRawCaches();
+    e.target.closest('#refreshDataBtn').disabled = true;
+    loadData({ silent: true });
+  });
   // ─── Events ──────────────────────────────────────────────────────────────────
   document.getElementById('dayTabs').addEventListener('click', e => {
     const tab = e.target.closest('.day-tab');
@@ -103,6 +113,12 @@ export function init() {
     clearRawCaches();
     loadData({ silent: true });
   }
+  window.addEventListener('online', () => {
+    if (state.cachedView && state.data) {
+      clearRawCaches();
+      loadData({ silent: true });
+    } else refreshIfStale();
+  });
   setInterval(refreshIfStale, STALE_MS);
 
   // ─── Init ────────────────────────────────────────────────────────────────────

@@ -756,3 +756,84 @@ test('scheduler: temporary history storage failure does not block valid push cha
     assert.equal(sentPushes[0].subscription.endpoint, endpoint('history-isolated'));
   } finally { failHistoryWrite = false; }
 });
+
+test('ops: public endpoint initializes, refuses writes, isolates previews and redacts private metrics', async () => {
+  stores.clear();
+  const { default: health } = await import('../netlify/functions/health.mjs');
+  const req = () => getRequest('http://localhost/health');
+  assert.equal((await health(req())).status, 503);
+  assert.equal((await health(jsonRequest({}))).status, 405);
+  const startedAt = Date.now() - 1000;
+  const store = fakeGetStore('pollen-ops');
+  await store.setJSON('check-pollen', { startedAt, completedAt: Date.now(), state: 'healthy',
+    id: 'secret-id', metrics: { pushAccepted: 42, location: 'privatelocation' }, sources: { 'om:unavailable': 4 } });
+  await store.setJSON('collect-history', { startedAt, completedAt: Date.now(), state: 'healthy',
+    sources: { 'om:no-current-data': 5, 'dwd:available': 3 } });
+  const result = await health(req());
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('cache-control'), 'no-store');
+  const body = await result.text();
+  assert.doesNotMatch(body, /secret-id|pushAccepted|privatelocation|metrics/);
+  assert.equal(JSON.parse(body).sources.om, 'no-current-data');
+  assert.equal(JSON.parse(body).sources.lgl, 'not-checked');
+  assert.equal((await health(req(), { deploy: { context: 'deploy-preview' } })).status, 503);
+  await store.setJSON('check-pollen', { startedAt: Date.now() - 196 * 60_000, state: 'healthy' });
+  assert.equal((await (await health(req())).json()).jobs['check-pollen'].status, 'stale');
+  await store.setJSON('check-pollen', { startedAt: Date.now() - 181_000, state: 'running' });
+  assert.equal((await (await health(req())).json()).jobs['check-pollen'].status, 'stale');
+});
+
+test('ops: idle push, accepted push, retryable push and expiry are distinguished', async () => {
+  stores.clear();
+  await checkPollenHandler();
+  const ops = fakeGetStore('pollen-ops');
+  assert.equal((await ops.get('check-pollen')).state, 'healthy');
+  await seed('accepted');
+  await seed('retry');
+  await seed('expired');
+  await runWithFetch(pollenFetch(0));
+  failEndpoints.add(endpoint('retry'));
+  expiredEndpoints.add(endpoint('expired'));
+  try {
+    await runWithFetch(pollenFetch(45));
+    const { state, metrics } = await ops.get('check-pollen');
+    assert.equal(state, 'degraded');
+    assert.equal(metrics.pushAttempted, 3);
+    assert.equal(metrics.pushAccepted, 1);
+    assert.equal(metrics.pushExpired, 1);
+    assert.equal(metrics.pushRetryable, 1);
+  } finally { failEndpoints.clear(); expiredEndpoints.clear(); }
+});
+
+test('ops: empty current source data is not a transport outage', async () => {
+  stores.clear();
+  await seed();
+  await runWithFetch(async () => ({ ok: true, json: async () => ({ hourly: { time: [], grass_pollen: [] } }) }));
+  let heartbeat = await fakeGetStore('pollen-ops').get('check-pollen');
+  assert.equal(heartbeat.state, 'healthy');
+  assert.equal(heartbeat.metrics.noCurrentData, 1);
+  await runWithFetch(async () => ({ ok: false }));
+  heartbeat = await fakeGetStore('pollen-ops').get('check-pollen');
+  assert.equal(heartbeat.state, 'failed');
+  assert.equal(heartbeat.metrics.failed, 1);
+});
+
+test('ops: older heartbeat cannot replace newer invocation', async () => {
+  stores.clear();
+  const { finishOps } = await import('../netlify/lib/ops.mjs');
+  const store = fakeGetStore('pollen-ops');
+  const recent = { id: 'newer', startedAt: Date.now(), state: 'running' };
+  await store.setJSON('collect-history', recent);
+  await finishOps(undefined, 'collect-history', { id: 'older', startedAt: recent.startedAt - 10 }, 'healthy', {}, {});
+  assert.deepEqual(await store.get('collect-history'), recent);
+});
+
+test('health monitor rejects incomplete payloads and HTTP errors', async () => {
+  const { evaluateHealth } = await import('../scripts/check-health.mjs');
+  const job = { status: 'healthy', startedAt: new Date().toISOString() };
+  const payload = { version: 1, status: 'healthy', jobs: { 'check-pollen': job, 'collect-history': job } };
+  assert.equal(evaluateHealth(200, payload), true);
+  assert.equal(evaluateHealth(503, payload), false);
+  assert.equal(evaluateHealth(200, { ...payload, jobs: {} }), false);
+  assert.equal(evaluateHealth(200, { ...payload, status: 'attention' }), false);
+});

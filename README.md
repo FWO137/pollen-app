@@ -169,3 +169,33 @@ There is no data migration or VAPID change. Before merging, verify the
 Netlify deploy preview and an installed iOS PWA's offline reload and push
 subscription. The live scheduled collector will only run after deployment;
 automated function tests use fixtures and in-memory Blob stores.
+
+### Phase 4: Betriebsstatus und Monitoring
+
+Die Oberfläche ist ein responsives Dashboard (mobil und Desktop) mit
+Tageskarten, Belastungsanzeige, manueller Ortswahl, Datenaktualisierung und
+eigenem Betriebsstatus unter Einstellungen. Bestehende lokale Symptome,
+Allergene, Historie und Push-Abonnements bleiben kompatibel.
+
+- `GET /.netlify/functions/health` ist ein lesender, IP-ratenbegrenzter
+  Endpunkt. Er meldet ausschließlich den Zustand und Zeitpunkt der beiden
+  geplanten Jobs sowie aggregierte Quellenzustände **fester Referenzorte**.
+  Keine Abo-Anzahlen, Standorte der Nutzer, Push-Endpunkte, Schlüssel oder
+  Symptomdaten werden ausgegeben. Kein Live-Provider-Aufruf.
+- Die Jobs speichern jeweils nur ihren letzten Lauf in `pollen-ops`.
+  Interne strukturierte Logs zählen u. a. vom Push-Dienst angenommene,
+  abgelaufene, wiederholbare, abgelehnte und unklare Versuche; eine Annahme
+  durch den Dienst beweist **keine Zustellung auf einem Gerät**.
+- Nach einem ersten Deploy meldet der Endpunkt bis zum ersten regulären
+  Durchlauf beider Jobs 503 (initializing); auch veraltete (>195 Minuten),
+  hängende (>3 Minuten), fehlgeschlagene oder eingeschränkte Jobs melden 503.
+  Saisonbedingt fehlende verwertbare Daten allein lösen keinen Fehler aus.
+  Quellenzustände beziehen sich auf die zuletzt geprüfte Referenzstadtgruppe.
+  Deploy Previews nutzen getrennte Blobs und führen keine Produktionsjobs aus.
+- `Production health` prüft stündlich (Minute 37 UTC) den Produktionsendpunkt
+  mit zwei Wiederholungen und schlägt bei fortbestehendem Fehler fehl.
+  Der Workflow läuft nach dem Merge auf dem Default-Branch; er ist auch
+  manuell unter Actions startbar. Für E-Mail-/Web-Benachrichtigungen bei einem
+  fehlgeschlagenen Lauf müssen die [GitHub-Actions-Benachrichtigungen](https://docs.github.com/en/actions/monitoring-and-troubleshooting-workflows/monitoring-workflows/notifications-for-workflow-runs)
+  des zuständigen Accounts aktiv sein. Die App verschickt keine zusätzlichen
+  Alarm-E-Mails und erzeugt keine Test-Pushs an Abonnenten.

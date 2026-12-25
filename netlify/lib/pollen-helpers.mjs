@@ -33,7 +33,7 @@ export async function fetchTodayPollens(location, { rawSources = new Map() } = {
   const referenceDate = new Date();
   const { days, sourceStates } = prepareForecast({ rawOM, rawDwd, rawLgl, dwdRegion, stationId, referenceDate });
   const today = days[0];
-  if (!Object.values(today.pollens).some(Boolean)) throw new Error('No current pollen data');
+  if (!Object.values(today.pollens).some(Boolean)) throw Object.assign(new Error('No current pollen data'), { code: 'NO_CURRENT_DATA', sourceStates });
   return { dateStr: today.date, pollens: today.pollens, sourceStates, recordedAt: referenceDate.toISOString() };
 }
 
