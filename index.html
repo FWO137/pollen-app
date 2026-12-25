@@ -2,6 +2,11 @@
 <html lang="de">
 <head>
   <meta charset="UTF-8">
+  <script>
+    // Project Pages cannot host the Netlify functions. This origin is not the app.
+    // Netlify's script-src 'self' ignores this inline script; the real host is unaffected.
+    if (location.hostname.endsWith('.github.io')) location.replace('https://pollen-check.netlify.app/');
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">

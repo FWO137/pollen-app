@@ -14,7 +14,7 @@
 // touches same-origin shell assets and leaves every API call (DWD/LGL
 // redirects, Open-Meteo) to pass straight through untouched.
 
-const CACHE_NAME = 'pollen-shell-v5';
+const CACHE_NAME = 'pollen-shell-v6';
 const SHELL_PATHS = [
   '/',
   '/index.html',
@@ -41,6 +41,7 @@ const SHELL_PATHS = [
   '/apple-touch-icon.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/icons/icon-512-maskable.png',
   '/icons/favicon-32.png',
   '/icons/favicon-16.png',
   '/icons/og-image.png',
