@@ -1954,8 +1954,19 @@
   // Skips the POST when the location, its name and the allergen filter
   // haven't changed since the last successful write this page-load.
   let lastPushSyncKey = '';
+  let pushQueue = Promise.resolve();
+  let pushToggleActive = false;
+
+  function queuePush(task) {
+    const next = pushQueue.then(task);
+    pushQueue = next.catch(() => {});
+    return next;
+  }
 
   function locationSyncKey() {
+    // Don't overwrite a saved subscription with the default city while
+    // the initial geolocation lookup is still outstanding.
+    if (!state.customCoords && state.locationSource !== 'manual' && !state.data) return '';
     const loc = currentLoc();
     if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lon)) return '';
     const name = document.getElementById('locationName')?.textContent ?? '';
@@ -1963,37 +1974,56 @@
     return `${loc.lat.toFixed(2)},${loc.lon.toFixed(2)}|${loc.dwd ?? ''}|${loc.lgl ?? ''}|${name}|${allergens}`;
   }
 
-  async function postSubscription(sub) {
-    const res = await fetch('/.netlify/functions/subscribe', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        subscription: sub.toJSON(),
-        location: currentLoc(),
-        locationName: document.getElementById('locationName').textContent,
-        allergens: state.allergens,
-      }),
-    });
-    if (!res.ok) throw new Error('subscribe ' + res.status);
-    lastPushSyncKey = locationSyncKey();
-    return res;
-  }
-
-  // Updates the server copy after a location or allergen change. No-op
-  // until the user has actually subscribed, and never prompts for permission.
-  async function syncPushSubscription() {
-    try {
-      if (!pushSupported() || !isStandalone()) return;
-      const key = locationSyncKey();
-      if (!key || key === lastPushSyncKey) return;
-      const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription();
-      if (!sub) return;
-      await postSubscription(sub);
-    } catch (err) {
-      console.error('push resubscribe failed', err);
+  async function pushRequest(action, payload) {
+    // Reuse the exact captured payload for a CAS conflict, not a newer
+    // location accidentally labelled with the old request's success.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await fetch('/.netlify/functions/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(10000),
+      });
+      if (res.status === 409 && attempt === 0) continue;
+      if (!res.ok) throw new Error(action + ' ' + res.status);
+      return res.json();
     }
   }
+
+  async function postSubscription(sub) {
+    const key = locationSyncKey();
+    if (!key) throw new Error('location not ready');
+    const syncKey = sub.endpoint + '|' + key;
+    if (syncKey === lastPushSyncKey) return { ok: true };
+    const result = await pushRequest('subscribe', {
+      subscription: sub.toJSON(),
+      location: currentLoc(),
+      locationName: document.getElementById('locationName').textContent,
+      allergens: state.allergens,
+    });
+    lastPushSyncKey = syncKey;
+    return result;
+  }
+
+  // Serialise location changes, filter changes and the enable/disable
+  // operation. A late response can never undo a newer queued update.
+  async function syncPushSubscription() {
+    if (!pushSupported() || !isStandalone() || pushToggleActive || !locationSyncKey()) return;
+    try {
+      await queuePush(async () => {
+        if (pushToggleActive || !locationSyncKey()) return;
+        const reg = await navigator.serviceWorker.ready;
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) await postSubscription(sub);
+      });
+    } catch (err) {
+      console.error('push resubscribe failed', err);
+      const status = document.getElementById('pushStatus');
+      if (status) status.textContent = 'Benachrichtigungen konnten nicht synchronisiert werden. Beim nächsten Start erneut versuchen.';
+    }
+  }
+
+  window.addEventListener('online', syncPushSubscription);
 
   async function initNotifyUI() {
     const section = document.getElementById('notifySection');
@@ -2011,7 +2041,11 @@
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'theme-toggle';
-    section.replaceChildren(btn);
+    const status = document.createElement('span');
+    status.id = 'pushStatus';
+    status.className = 'notify-hint';
+    status.setAttribute('role', 'status');
+    section.replaceChildren(btn, status);
 
     async function refreshLabel() {
       const reg = await navigator.serviceWorker.ready;
@@ -2020,41 +2054,67 @@
       return sub;
     }
 
-    let currentSub = await refreshLabel();
+    btn.disabled = true;
+    try { await refreshLabel(); }
+    catch {
+      status.textContent = 'Benachrichtigungen sind derzeit nicht verfügbar.';
+      return;
+    }
+    btn.disabled = false;
 
     btn.addEventListener('click', async () => {
       btn.disabled = true;
+      pushToggleActive = true;
+      status.textContent = '';
       try {
-        const reg = await navigator.serviceWorker.ready;
-        if (currentSub) {
-          await fetch('/.netlify/functions/unsubscribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ endpoint: currentSub.endpoint }),
-          }).catch(() => {});
-          await currentSub.unsubscribe();
-          lastPushSyncKey = '';
-        } else {
-          const permission = await Notification.requestPermission();
-          if (permission !== 'granted') return;
-          const sub = await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
-          });
-          try {
-            await postSubscription(sub);
-          } catch (err) {
-            // Server never stored it — don't leave a local subscription
-            // that makes the button say "deaktivieren".
-            await sub.unsubscribe().catch(() => {});
-            throw err;
+        // Request permission in the click handler, before awaiting queue
+        // or service-worker work (Safari requires a user gesture).
+        const permission = Notification.permission === 'default'
+          ? await Notification.requestPermission() : Notification.permission;
+        await queuePush(async () => {
+          const reg = await navigator.serviceWorker.ready;
+          const currentSub = await reg.pushManager.getSubscription();
+          if (currentSub) {
+            const subscription = currentSub.toJSON();
+            // Always revoke locally, even when the server is offline.
+            const revoked = await currentSub.unsubscribe();
+            if (!revoked && await reg.pushManager.getSubscription()) throw new Error('unsubscribe failed');
+            lastPushSyncKey = '';
+            try { await pushRequest('unsubscribe', { subscription }); }
+            catch {
+              status.textContent = 'Auf diesem Gerät deaktiviert. Der Server konnte nicht erreicht werden; das alte Abo wird beim nächsten abgelehnten Push bereinigt.';
+            }
+          } else {
+            if (permission !== 'granted') {
+              status.textContent = 'Bitte erlaube Benachrichtigungen in den Geräteeinstellungen.';
+              return;
+            }
+            if (!locationSyncKey()) {
+              status.textContent = 'Bitte wähle zuerst einen Standort.';
+              return;
+            }
+            const sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+            });
+            try {
+              const result = await postSubscription(sub);
+              if (result.confirmation === 'unconfirmed') status.textContent = 'Abo gespeichert; Testbenachrichtigung konnte nicht bestätigt werden.';
+            } catch (err) {
+              await sub.unsubscribe().catch(() => {});
+              lastPushSyncKey = '';
+              throw err;
+            }
           }
-        }
-      } catch (err) {
-        console.error('notification toggle failed', err);
+        });
+      } catch {
+        status.textContent = 'Benachrichtigungen konnten nicht geändert werden. Bitte erneut versuchen.';
       } finally {
-        currentSub = await refreshLabel();
+        pushToggleActive = false;
+        try { await refreshLabel(); }
+        catch { status.textContent = 'Benachrichtigungsstatus konnte nicht ermittelt werden.'; }
         btn.disabled = false;
+        syncPushSubscription();
       }
     });
   }

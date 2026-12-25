@@ -1,26 +1,17 @@
-import { getStore } from '@netlify/blobs';
 import { locationSignature } from '../lib/pollen-helpers.mjs';
+import { error, json, storeFor, validCoordinates } from '../lib/api.mjs';
 
-// Read-only: returns the rolling per-day history check-pollen.mjs has been
-// collecting for a location, for the client's trend view. History only
-// exists for locations that have (or had) an active push subscription —
-// that scheduled check is the only thing that ever writes to it — so an
-// empty/missing result here just means "not subscribed (yet)", not an error.
-export default async (req) => {
-  if (req.method !== 'GET') return new Response('Method not allowed', { status: 405 });
-
-  const url = new URL(req.url);
-  const lat = parseFloat(url.searchParams.get('lat'));
-  const lon = parseFloat(url.searchParams.get('lon'));
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    return new Response('Invalid lat/lon', { status: 400 });
-  }
-
-  const sig = locationSignature({ lat, lon });
-  const history = (await getStore('pollen-history').get(sig, { type: 'json' })) ?? [];
-
-  return new Response(JSON.stringify({ history }), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' },
-  });
+export default async (req, context) => {
+  if (req.method !== 'GET') return error(405, 'Method not allowed', { Allow: 'GET' });
+  const params = new URL(req.url).searchParams;
+  const parse = (key) => {
+    const values = params.getAll(key);
+    return values.length === 1 && /^-?\d+(?:\.\d+)?$/.test(values[0]) ? Number(values[0]) : NaN;
+  };
+  const lat = parse('lat'), lon = parse('lon');
+  if (!validCoordinates(lat, lon)) return error(400, 'Invalid lat/lon');
+  const history = (await storeFor('pollen-history', context).get(locationSignature({ lat, lon }), { type: 'json' })) ?? [];
+  return json({ history });
 };
+
+export const config = { rateLimit: { action: 'rate_limit', aggregateBy: ['ip'], windowSize: 60, windowLimit: 60 } };

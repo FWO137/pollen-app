@@ -6,6 +6,12 @@
 // "test" script.
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { createECDH } from 'node:crypto';
+const ecdh = createECDH('prime256v1');
+const keys = { p256dh: ecdh.generateKeys().toString('base64url'), auth: Buffer.alloc(16, 1).toString('base64url') };
+const endpoint = (id) => 'https://fcm.googleapis.com/fcm/send/' + id;
+const subscription = (id) => ({ endpoint: endpoint(id), keys });
+const berlinDate = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date());
 
 // Never real secrets: web-push itself is mocked out below (setVapidDetails
 // is a no-op), so these values only need to be present, not valid.
@@ -15,12 +21,25 @@ process.env.VAPID_PRIVATE_KEY = 'test-private-key';
 
 // ── Fake in-memory blob store, matching @netlify/blobs' interface ──
 const stores = new Map();
+let nextEtag = 0;
+let failSnapshotFinal = false;
 function fakeGetStore(name) {
   if (!stores.has(name)) stores.set(name, new Map());
   const data = stores.get(name);
   return {
-    async setJSON(key, value) { data.set(key, value); },
-    async get(key, _opts) { return data.has(key) ? data.get(key) : null; },
+    async setJSON(key, value, options = {}) {
+      const current = data.get(key);
+      if ((options.onlyIfNew && current) || (options.onlyIfMatch && current?.etag !== options.onlyIfMatch)) return { modified: false };
+      if (failSnapshotFinal && name === 'pollen-snapshots' && current?.data?.pending && !value.pending) {
+        failSnapshotFinal = false;
+        throw new Error('simulated interruption after sending');
+      }
+      const etag = String(++nextEtag);
+      data.set(key, { data: structuredClone(value), etag });
+      return { modified: true, etag };
+    },
+    async get(key, _opts) { return data.has(key) ? structuredClone(data.get(key).data) : null; },
+    async getWithMetadata(key) { return data.has(key) ? structuredClone(data.get(key)) : null; },
     async delete(key) { data.delete(key); },
     async list() { return { blobs: [...data.keys()].map((key) => ({ key })) }; },
   };
@@ -28,9 +47,11 @@ function fakeGetStore(name) {
 
 const sentPushes = [];
 const failEndpoints = new Set();
+const expiredEndpoints = new Set();
 const fakeWebpush = {
   setVapidDetails() {},
   async sendNotification(subscription, payload) {
+    if (expiredEndpoints.has(subscription.endpoint)) throw Object.assign(new Error('expired'), { statusCode: 410 });
     if (failEndpoints.has(subscription.endpoint)) {
       const err = new Error('push failed');
       err.statusCode = 500;
@@ -40,7 +61,7 @@ const fakeWebpush = {
   },
 };
 
-mock.module('@netlify/blobs', { namedExports: { getStore: fakeGetStore } });
+mock.module('@netlify/blobs', { namedExports: { getStore: fakeGetStore, getDeployStore: (name) => fakeGetStore('preview:' + name) } });
 mock.module('web-push', { defaultExport: fakeWebpush });
 
 const { default: subscribeHandler } = await import('../netlify/functions/subscribe.mjs');
@@ -53,7 +74,7 @@ function getRequest(url) {
 }
 
 function jsonRequest(body, method = 'POST') {
-  const init = { method };
+  const init = { method, headers: { 'Content-Type': 'application/json' } };
   if (method !== 'GET' && method !== 'HEAD') init.body = JSON.stringify(body);
   return new Request('http://localhost/x', init);
 }
@@ -71,7 +92,7 @@ test('subscribe: rejects non-POST', async () => {
 test('subscribe: stores a valid subscription and sends a confirmation push', async () => {
   sentPushes.length = 0;
   const payload = {
-    subscription: { endpoint: 'https://push.example/abc', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('abc'),
     location: { lat: 48.4320, lon: 12.9386, country: 'DE', dwd: 122, lgl: 'DEALTO' },
     locationName: 'Pfarrkirchen',
   };
@@ -95,7 +116,7 @@ test('unsubscribe: removes a previously stored subscription', async () => {
   const before = (await store.list()).blobs.length;
   assert.equal(before, 1);
 
-  const res = await unsubscribeHandler(jsonRequest({ endpoint: 'https://push.example/abc' }));
+  const res = await unsubscribeHandler(jsonRequest({ subscription: subscription('abc') }));
   assert.equal(res.status, 200);
 
   const after = (await store.list()).blobs.length;
@@ -105,7 +126,7 @@ test('unsubscribe: removes a previously stored subscription', async () => {
 test('check-pollen: end-to-end with a real fetch mock — first run sets baseline, no push', async () => {
   const subsStore = fakeGetStore('push-subscriptions');
   await subsStore.setJSON('sub1', {
-    subscription: { endpoint: 'https://push.example/xyz', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('xyz'),
     location: { lat: 48.1351, lon: 11.5820, country: 'DE', dwd: 121, lgl: null },
     locationName: 'München',
   });
@@ -120,7 +141,7 @@ test('check-pollen: end-to-end with a real fetch mock — first run sets baselin
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [9], alder_pollen: [0], birch_pollen: [0],
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -155,7 +176,7 @@ test('check-pollen: second run with a changed value sends a push with the new va
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [45], alder_pollen: [0], birch_pollen: [0], // grass changed 9 -> 45
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -190,7 +211,7 @@ test('check-pollen: a further rise or a same-level wiggle the same day does not 
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [grass], alder_pollen: [0], birch_pollen: [0],
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -217,12 +238,12 @@ test('check-pollen: a further rise or a same-level wiggle the same day does not 
 test('check-pollen: a failed delivery does not advance the snapshot, and the retry does not double-send', async () => {
   const subsStore = fakeGetStore('push-subscriptions');
   await subsStore.setJSON('sub-retry', {
-    subscription: { endpoint: 'https://push.example/retry', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('retry'),
     location: { lat: 47.07, lon: 15.44, country: 'AT', dwd: null, lgl: null },
     locationName: 'Graz',
   });
   await subsStore.setJSON('sub-retry-2', {
-    subscription: { endpoint: 'https://push.example/retry-2', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('retry-2'),
     location: { lat: 47.07, lon: 15.44, country: 'AT', dwd: null, lgl: null },
     locationName: 'Graz',
   });
@@ -234,7 +255,7 @@ test('check-pollen: a failed delivery does not advance the snapshot, and the ret
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [grass], alder_pollen: [0], birch_pollen: [0],
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -248,7 +269,7 @@ test('check-pollen: a failed delivery does not advance the snapshot, and the ret
   await checkPollenHandler(); // baseline
   globalThis.fetch = realFetch;
 
-  failEndpoints.add('https://push.example/retry'); // the other Graz subscriber still succeeds
+  failEndpoints.add(endpoint('retry')); // the other Graz subscriber still succeeds
   const grazPushes = () => sentPushes.filter((p) => p.payload.title.includes('Graz'));
   sentPushes.length = 0;
   globalThis.fetch = respond(45);
@@ -266,13 +287,13 @@ test('check-pollen: a failed delivery does not advance the snapshot, and the ret
   const retried = (await res.json()).find((r) => String(r.sig).startsWith('47.07'));
   assert.equal(retried.status, 'notified');
   assert.equal(grazPushes().length, 1, 'only the subscriber who missed the first attempt');
-  assert.equal(grazPushes()[0].subscription.endpoint, 'https://push.example/retry');
+  assert.equal(grazPushes()[0].subscription.endpoint, endpoint('retry'));
 });
 
 test('check-pollen: allergen filter drops unrelated rises, and a far ePIN station is not used', async () => {
   const subsStore = fakeGetStore('push-subscriptions');
   await subsStore.setJSON('sub-birch-only', {
-    subscription: { endpoint: 'https://push.example/birch-only', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('birch-only'),
     location: { lat: 48.2082, lon: 16.3738, country: 'AT', dwd: null, lgl: null },
     locationName: 'Wien',
     allergens: ['birch'],
@@ -280,7 +301,7 @@ test('check-pollen: allergen filter drops unrelated rises, and a far ePIN statio
   // Ingolstadt used to be pinned to the Munich trap (~70 km). A spike at
   // DEMUNC must not become this city's forecast.
   await subsStore.setJSON('sub-ingolstadt', {
-    subscription: { endpoint: 'https://push.example/ingolstadt', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('ingolstadt'),
     location: { lat: 48.7665, lon: 11.4258, country: 'DE', dwd: 121, lgl: 'DEMUNC' },
     locationName: 'Ingolstadt',
   });
@@ -303,7 +324,7 @@ test('check-pollen: allergen filter drops unrelated rises, and a far ePIN statio
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [0], alder_pollen: [0], birch_pollen: [birch],
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -333,7 +354,7 @@ test('check-pollen: allergen filter drops unrelated rises, and a far ePIN statio
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             // Vienna: grass rises (not in this subscriber's allergens), birch stays none.
             // Ingolstadt: grass stays 0. If DEMUNC were applied it would be very-high.
             grass_pollen: [isVienna ? 45 : 0], alder_pollen: [0], birch_pollen: [0],
@@ -361,7 +382,7 @@ test('check-pollen: allergen filter drops unrelated rises, and a far ePIN statio
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [45], alder_pollen: [0], birch_pollen: [100],
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -381,7 +402,7 @@ test('check-pollen: allergen filter drops unrelated rises, and a far ePIN statio
 
 test('subscribe: stores a normalized allergen selection', async () => {
   const payload = {
-    subscription: { endpoint: 'https://push.example/allergens', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('allergens'),
     location: { lat: 48.14, lon: 11.58, country: 'DE', dwd: 121, lgl: 'DEMUNC' },
     locationName: 'München',
     allergens: ['grass', 'nope', 'birch', 'grass'],
@@ -429,13 +450,13 @@ test('history: reflects what check-pollen.mjs recorded across two runs — both 
   const lat = 48.4320, lon = 12.9386; // Pfarrkirchen
   const subsStore = fakeGetStore('push-subscriptions');
   await subsStore.setJSON('sub-history-test', {
-    subscription: { endpoint: 'https://push.example/history-test', keys: { p256dh: 'p', auth: 'a' } },
+    subscription: subscription('history-test'),
     location: { lat, lon, country: 'DE', dwd: 122, lgl: null },
     locationName: 'Pfarrkirchen',
   });
 
   const realFetch = globalThis.fetch;
-  const fakeToday = new Date().toISOString().slice(0, 10);
+  const fakeToday = berlinDate();
   globalThis.fetch = async (url) => {
     if (String(url).includes('opendata.dwd.de')) {
       return { ok: true, json: async () => ({ last_update: `${fakeToday} 11:00`, content: [] }) };
@@ -445,7 +466,7 @@ test('history: reflects what check-pollen.mjs recorded across two runs — both 
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [7], alder_pollen: [0], birch_pollen: [0],
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -470,7 +491,7 @@ test('history: reflects what check-pollen.mjs recorded across two runs — both 
 test('history: same-day re-runs update the existing entry in place instead of appending a duplicate', async () => {
   const lat = 48.4320, lon = 12.9386; // same Pfarrkirchen location as the previous test, same day
   const realFetch = globalThis.fetch;
-  const fakeToday = new Date().toISOString().slice(0, 10);
+  const fakeToday = berlinDate();
   globalThis.fetch = async (url) => {
     if (String(url).includes('opendata.dwd.de')) {
       return { ok: true, json: async () => ({ last_update: `${fakeToday} 11:00`, content: [] }) };
@@ -480,7 +501,7 @@ test('history: same-day re-runs update the existing entry in place instead of ap
         ok: true,
         json: async () => ({
           hourly: {
-            time: [new Date().toISOString()],
+            time: [berlinDate() + 'T12:00:00'],
             grass_pollen: [60], alder_pollen: [0], birch_pollen: [0], // now high, same day
             mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0],
           },
@@ -504,4 +525,119 @@ test('history: an unsubscribed/never-checked location returns an empty history, 
   assert.equal(res.status, 200);
   const { history } = await res.json();
   assert.deepEqual(history, []);
+});
+
+test('API: rejects arbitrary endpoints, invalid keys, coordinates, cross-site and oversized requests', async () => {
+  const valid = { subscription: subscription('security'), location: { lat: 48, lon: 12, country: 'DE', dwd: 121 } };
+  for (const bad of [
+    { ...valid, subscription: { ...valid.subscription, endpoint: 'https://fcm.googleapis.com.evil.example/push' } },
+    { ...valid, subscription: { ...valid.subscription, endpoint: 'http://fcm.googleapis.com/push' } },
+    { ...valid, subscription: { ...valid.subscription, endpoint: 'https://user@fcm.googleapis.com/push' } },
+    { ...valid, subscription: { ...valid.subscription, keys: { ...keys, auth: 'invalid' } } },
+    { ...valid, location: { lat: 91, lon: 12 } },
+    { ...valid, location: { lat: 48, lon: -181 } },
+    { ...valid, location: { lat: 48, lon: 12, country: 'DE', dwd: 999 } },
+  ]) assert.equal((await subscribeHandler(jsonRequest(bad))).status, 400);
+  const post = (body, headers) => new Request('http://localhost/x', { method: 'POST', body, headers });
+  assert.equal((await subscribeHandler(post(JSON.stringify(valid), { 'Content-Type': 'text/plain' }))).status, 415);
+  assert.equal((await subscribeHandler(post(JSON.stringify(valid), { 'Content-Type': 'application/json', Origin: 'https://evil.example' }))).status, 403);
+  assert.equal((await subscribeHandler(post(JSON.stringify(valid) + ' '.repeat(9000), { 'Content-Type': 'application/json' }))).status, 413);
+  for (const query of ['lat=48junk&lon=12', 'lat=91&lon=12', 'lat=48&lon=181', 'lat=48&lat=12&lon=12']) {
+    assert.equal((await historyHandler(getRequest('http://localhost/x?' + query))).status, 400);
+  }
+});
+
+test('API: ownership, concurrent inserts, idempotency and preview isolation', async () => {
+  stores.clear();
+  sentPushes.length = 0;
+  const payload = { subscription: subscription('owner'), location: { lat: 48, lon: 12 } };
+  const responses = await Promise.all([subscribeHandler(jsonRequest(payload)), subscribeHandler(jsonRequest(payload))]);
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  assert.equal(sentPushes.length, 1);
+  const foreign = { ...payload.subscription, keys: { ...keys, auth: Buffer.alloc(16, 2).toString('base64url') } };
+  assert.equal((await subscribeHandler(jsonRequest({ ...payload, subscription: foreign }))).status, 403);
+  assert.equal((await unsubscribeHandler(jsonRequest({ subscription: foreign }))).status, 403);
+  assert.equal((await unsubscribeHandler(jsonRequest({ endpoint: payload.subscription.endpoint }))).status, 400);
+  const preview = { deploy: { context: 'deploy-preview' } };
+  assert.equal((await subscribeHandler(jsonRequest(payload), preview)).status, 200);
+  assert.equal((await unsubscribeHandler(jsonRequest(payload), preview)).status, 200);
+  assert.equal((await fakeGetStore('push-subscriptions').list()).blobs.length, 1);
+  assert.equal((await unsubscribeHandler(jsonRequest(payload))).status, 200);
+  assert.equal((await unsubscribeHandler(jsonRequest(payload))).status, 200);
+});
+
+function pollenFetch(grass, date = berlinDate()) {
+  return async (url) => {
+    if (String(url).includes('air-quality-api.open-meteo.com')) return { ok: true, json: async () => ({
+      hourly: { time: [date + 'T12:00:00'], grass_pollen: [grass] },
+    }) };
+    return { ok: false };
+  };
+}
+async function runWithFetch(fetchMock) {
+  const original = globalThis.fetch;
+  globalThis.fetch = fetchMock;
+  try { return await checkPollenHandler(); } finally { globalThis.fetch = original; }
+}
+async function seed(id = 'resilience') {
+  await fakeGetStore('push-subscriptions').setJSON(id, {
+    subscription: subscription(id), location: { lat: 47, lon: 15, country: 'AT' }, locationName: 'Test',
+  });
+}
+
+test('scheduler: skips concurrent invocation and checkpoints before sending', async () => {
+  stores.clear();
+  await seed();
+  await runWithFetch(pollenFetch(0));
+  sentPushes.length = 0;
+  let entered, resume;
+  const enteredPromise = new Promise(resolve => { entered = resolve; });
+  const resumed = new Promise(resolve => { resume = resolve; });
+  const first = runWithFetch(async url => { entered(); await resumed; return pollenFetch(45)(url); });
+  await enteredPromise;
+  try {
+    assert.equal((await (await checkPollenHandler()).json()).status, 'already-running');
+    failSnapshotFinal = true;
+  } finally { resume(); }
+  await first;
+  assert.equal(sentPushes.length, 1);
+  assert.ok((await fakeGetStore('pollen-snapshots').get('47.00,15.00')).pending);
+  await runWithFetch(pollenFetch(45));
+  assert.equal(sentPushes.length, 1, 'no repeat after interrupted checkpoint finalization');
+});
+
+test('scheduler: missing or wrong-day data preserves baseline and history, expired subscriptions removed', async () => {
+  stores.clear();
+  await seed();
+  await runWithFetch(pollenFetch(0));
+  const snaps = fakeGetStore('pollen-snapshots');
+  const before = await snaps.get('47.00,15.00');
+  const history = await fakeGetStore('pollen-history').get('47.00,15.00');
+  sentPushes.length = 0;
+  await runWithFetch(pollenFetch(null));
+  await runWithFetch(pollenFetch(200, '2000-01-01'));
+  assert.deepEqual(await snaps.get('47.00,15.00'), before);
+  assert.deepEqual(await fakeGetStore('pollen-history').get('47.00,15.00'), history);
+  expiredEndpoints.add(endpoint('resilience'));
+  await runWithFetch(pollenFetch(45));
+  expiredEndpoints.clear();
+  assert.equal((await fakeGetStore('push-subscriptions').list()).blobs.length, 0);
+  assert.equal(sentPushes.length, 0);
+});
+
+test('scheduler: transient retries are bounded, unsafe legacy endpoint never sent', async () => {
+  stores.clear();
+  await seed();
+  await fakeGetStore('push-subscriptions').setJSON('unsafe', {
+    subscription: { ...subscription('unsafe'), endpoint: 'https://evil.example/push' },
+    location: { lat: 47, lon: 15, country: 'AT' },
+  });
+  await runWithFetch(pollenFetch(0));
+  failEndpoints.add(endpoint('resilience'));
+  for (let i = 0; i < 4; i++) await runWithFetch(pollenFetch(45));
+  failEndpoints.clear();
+  sentPushes.length = 0;
+  await runWithFetch(pollenFetch(45));
+  assert.equal(sentPushes.length, 0);
+  assert.equal((await fakeGetStore('pollen-snapshots').get('47.00,15.00')).pending, undefined);
 });

@@ -282,8 +282,9 @@
       if (!byDay[date]) byDay[date] = { date };
       for (const p of POLLEN) {
         if (!p.om) continue;
-        const v = raw.hourly[p.om]?.[i] ?? 0;
-        byDay[date][p.key] = Math.max(byDay[date][p.key] ?? 0, v || 0);
+        const v = raw.hourly[p.om]?.[i];
+        if (!Number.isFinite(v) || v < 0) continue;
+        byDay[date][p.key] = Math.max(byDay[date][p.key] ?? 0, v);
       }
     }
     return Object.values(byDay)
@@ -292,7 +293,8 @@
         const om = {};
         for (const p of POLLEN) {
           if (!p.om) continue;
-          const v = day[p.key] || 0;
+          const v = day[p.key];
+          if (v == null) continue;
           const thr = OM_THR[p.om] || [10, 50, 200];
           const level = v < 0.5 ? 'none'
             : v < thr[0] ? 'low'
@@ -333,7 +335,9 @@
       if (m.location !== stationId) continue;
       const appKey = LGL_MAP[m.polle];
       if (!appKey) continue;
-      const maxVal = Math.max(...m.data.map(d => d.value || 0));
+      const values = (m.data ?? []).map(d => d.value).filter(v => Number.isFinite(v) && v >= 0);
+      if (!values.length) continue;
+      const maxVal = Math.max(...values);
       for (const d of m.data) {
         if (d.to != null && (maxToTs == null || d.to > maxToTs)) maxToTs = d.to;
       }

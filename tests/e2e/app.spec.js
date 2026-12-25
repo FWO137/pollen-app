@@ -179,6 +179,7 @@ async function installPushMocks(page, { standalone = true } = {}) {
       Object.defineProperty(window.navigator, 'standalone', { value: true, configurable: true });
     }
     window.Notification = window.Notification || function () {};
+    Object.defineProperty(window.Notification, 'permission', { value: 'granted', configurable: true });
     window.Notification.requestPermission = async () => 'granted';
 
     let subscribed = null;
@@ -241,8 +242,32 @@ test.describe('push notification subscribe UI', () => {
 
     await btn.click();
     await expect(btn).toHaveText('Benachrichtigungen aktivieren');
-    expect(unsubscribeBody.endpoint).toBe('https://push.example/fake-endpoint');
+    expect(unsubscribeBody.subscription).toEqual(subscribeBody.subscription);
   });
+  test('failed server unsubscribe still revokes the browser subscription and shows feedback', async ({ page }) => {
+    await stubMunichGeolocation(page);
+    await installPushMocks(page);
+    await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: OM_FIXTURE }));
+    await page.route('**/dwd-api', route => route.abort());
+    await page.route('**/lgl-api', route => route.abort());
+    let attempts = 0;
+    await page.route('**/.netlify/functions/subscribe', route => route.fulfill({
+      status: ++attempts === 1 ? 409 : 200, json: { ok: true },
+    }));
+    await page.route('**/.netlify/functions/unsubscribe', route => route.fulfill({
+      status: 503, json: { error: 'unavailable' },
+    }));
+    await page.goto('/');
+    await expect(page.locator('.pollen-list')).toBeVisible();
+    const btn = page.locator('#notifySection button');
+    await btn.click();
+    await expect(btn).toHaveText('Benachrichtigungen deaktivieren');
+    expect(attempts).toBe(2);
+    await btn.click();
+    await expect(btn).toHaveText('Benachrichtigungen aktivieren');
+    await expect(page.locator('#pushStatus')).toContainText('Auf diesem Gerät deaktiviert');
+  });
+
 });
 
 test.describe('7-day forecast tabs', () => {
