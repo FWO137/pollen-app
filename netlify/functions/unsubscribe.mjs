@@ -1,25 +1,18 @@
-import { getStore } from '@netlify/blobs';
 import { endpointKey } from '../lib/util.mjs';
+import { error, json, readPost, storeFor, sanitizeSubscription, ownsSubscription } from '../lib/api.mjs';
 
-export default async (req) => {
-  if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
-
-  let body;
-  try {
-    body = await req.json();
-  } catch {
-    return new Response('Invalid JSON', { status: 400 });
-  }
-
-  const endpoint = body?.endpoint;
-  if (typeof endpoint !== 'string' || !endpoint) {
-    return new Response('Invalid payload', { status: 400 });
-  }
-
-  await getStore('push-subscriptions').delete(endpointKey(endpoint));
-
-  return new Response(JSON.stringify({ ok: true }), {
-    status: 200,
-    headers: { 'Content-Type': 'application/json' },
-  });
+export default async (req, context) => {
+  const { body, response } = await readPost(req);
+  if (response) return response;
+  const subscription = sanitizeSubscription(body.subscription);
+  if (!subscription) return error(400, 'Invalid subscription payload');
+  const store = storeFor('push-subscriptions', context);
+  const key = endpointKey(subscription.endpoint);
+  const existing = await store.get(key, { type: 'json' });
+  if (!existing) return json({ ok: true });
+  if (!ownsSubscription(existing.subscription, subscription)) return error(403, 'Subscription ownership mismatch');
+  await store.delete(key);
+  return json({ ok: true });
 };
+
+export const config = { rateLimit: { action: 'rate_limit', aggregateBy: ['ip'], windowSize: 60, windowLimit: 20 } };

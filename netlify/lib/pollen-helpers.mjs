@@ -21,15 +21,14 @@ function todayBerlin() {
 }
 
 async function fetchJson(url) {
-  const r = await fetch(url);
+  const r = await fetch(url, { signal: AbortSignal.timeout(4500) });
   if (!r.ok) throw new Error(`${url} -> ${r.status}`);
   return r.json();
 }
 
 // Fetches + merges today's pollen data for one location, the same way the
-// client's loadData() does, minus anything UI-specific (caching, timeouts
-// tuned for a mobile connection, etc. — a scheduled function can just await
-// plainly since nothing is blocking a user's screen).
+// client's loadData() does, minus anything UI-specific (caching and UI state. Each upstream fetch has a short timeout to
+// protect the scheduled invocation budget).
 export async function fetchTodayPollens(location) {
   const { dateStr, referenceDate } = todayBerlin();
   const { lat, lon, country, dwd } = location;
@@ -54,8 +53,14 @@ export async function fetchTodayPollens(location) {
 
   const [omResult, dwdResult, lglResult] = await Promise.all([omPromise, dwdPromise, lglPromise]);
 
-  const days = buildDays(dwdResult?.days ?? null, omResult, lglResult?.data ?? null);
-  const today = days.find((d) => d.date === dateStr) ?? days[0];
+  // Align each source to the actual Berlin date (never substitute tomorrow).
+  const dwdToday = dwdResult?.days?.find((day) => day.date === dateStr);
+  const omToday = omResult?.find((day) => day.date === dateStr);
+  const lglToday = lglResult?.dataDate &&
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin' }).format(new Date(lglResult.dataDate)) === dateStr
+    ? lglResult.data : null;
+  const [today] = buildDays([dwdToday], [omToday], lglToday);
+  if (!Object.values(today.pollens).some(Boolean)) throw new Error('No current pollen data');
   return { dateStr, pollens: today.pollens };
 }
 

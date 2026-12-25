@@ -527,3 +527,12 @@ test('mergeSymptomsWithHistory: no data from either side -> empty list', () => {
   assert.deepEqual(mergeSymptomsWithHistory(null, null, '2026-09-28'), []);
   assert.deepEqual(mergeSymptomsWithHistory([], [], '2026-09-28'), []);
 });
+
+test('processOM: unavailable readings are not fabricated as zero pollen', () => {
+  const [day] = processOM({ hourly: {
+    time: ['2026-08-17T12:00', '2026-08-17T13:00'],
+    grass_pollen: [null, null], birch_pollen: [null, 0],
+  } });
+  assert.equal(day.om.grass, undefined);
+  assert.equal(day.om.birch.level, 'none');
+});
