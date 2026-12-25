@@ -712,6 +712,8 @@ body {
 .quality-coverage { font-size: 12px; margin: 0; flex: 1 1 150px; }
 .hero-refresh { font: inherit; color: var(--accent); border: 0; background: transparent; padding: 0 2px; min-height: 44px; font-size: 13px; font-weight: 650; cursor: pointer; }
 .hero-refresh:disabled { opacity: .65; }
+/* Theme changes should never momentarily show dark text on a dark surface. */
+.hero-level, .p-val, .day-tab { transition: none; }
 .rain-hint { background: var(--surface-subtle); border: 1px solid var(--bdr); margin-top: 12px; }
 .dashboard-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-items: start; }
 .dashboard-side { display: grid; gap: 16px; min-width: 0; }
@@ -789,3 +791,8 @@ body {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+/* The history track can be 90 days wide; constrain the grid item, not the
+   scrollable content, so very narrow screens never enlarge the page. */
+.dashboard-side { grid-template-columns: minmax(0, 1fr); }
+.dashboard-side > section { min-width: 0; max-width: 100%; }
+.sym-note { min-width: 0; max-width: 100%; }

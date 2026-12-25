@@ -160,7 +160,7 @@ export function render() {
     row.setAttribute('role', 'button');
     row.tabIndex = 0;
     row.setAttribute('aria-pressed', String(isSelected));
-    row.setAttribute('aria-label', `${p.name}-Verlauf ${isSelected ? 'ausblenden' : 'anzeigen'}`);
+    row.setAttribute('aria-label', `${p.name}: ${LEVEL_SHORT[entry.level]}, ${disp.value} ${disp.unit}, ${sourceDetail.textContent}. Verlauf ${isSelected ? 'ausblenden' : 'anzeigen'}`);
     list.appendChild(row);
   }
 
