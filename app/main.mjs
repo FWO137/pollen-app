@@ -14,6 +14,42 @@ import { initNotifyUI, syncPushSubscription } from './push.mjs';
 import { initHealthUI } from './ui/health.mjs';
 
 export function init() {
+  // The dock links to actual sections without replacing DOM (including a
+  // partially written diary note). Track the current section, even when
+  // scrolling manually. The same links form a header nav on wide screens.
+  const sectionNav = document.getElementById('sectionNav');
+  const sectionLinks = [...sectionNav.querySelectorAll('a')];
+  let pendingFrame = false;
+  const syncSection = () => {
+    pendingFrame = false;
+    const end = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 3;
+    const wide = matchMedia('(min-width: 860px)').matches;
+    const threshold = Math.min(140, window.innerHeight * .25);
+    let active = wide && sectionLinks[1].getAttribute('aria-current') === 'location'
+      ? sectionLinks[1] : sectionLinks[0];
+    for (const link of sectionLinks.slice(1)) {
+      const target = document.querySelector(link.hash);
+      if (target?.getClientRects().length && target.getBoundingClientRect().top <= threshold &&
+          !(wide && link.hash === '#dashboardSide')) active = link;
+    }
+    if (window.scrollY > 0 && end && document.getElementById('settings').getBoundingClientRect().top < window.innerHeight) active = sectionLinks.at(-1);
+    sectionLinks.forEach(link => link === active ? link.setAttribute('aria-current', 'location') : link.removeAttribute('aria-current'));
+  };
+  window.addEventListener('scroll', () => {
+    if (!pendingFrame) { pendingFrame = true; requestAnimationFrame(syncSection); }
+  }, { passive: true });
+  sectionNav.addEventListener('click', e => {
+    const link = e.target.closest('a');
+    if (!link) return;
+    if (link.hash === '#dashboardSide' && !document.getElementById('dashboardSide').getClientRects().length) {
+      e.preventDefault();
+      return;
+    }
+    sectionLinks.forEach(item => item === link ? item.setAttribute('aria-current', 'location') : item.removeAttribute('aria-current'));
+  });
+  document.getElementById('content').addEventListener('click', e => {
+    if (e.target.closest('.filter-link')) document.getElementById('allergenSettings').open = true;
+  });
   initLocationDialog();
   initHealthUI();
   document.getElementById('summary').addEventListener('click', e => {
@@ -45,6 +81,9 @@ export function init() {
     state.selectedPollen = state.selectedPollen === key ? null : key;
     render();
     renderTrendView();
+    if (state.selectedPollen && matchMedia('(max-width: 859px)').matches) {
+      document.getElementById('trendSection').scrollIntoView({ block: 'start', behavior: 'auto' });
+    }
   }
   document.getElementById('content').addEventListener('click', e => {
     const row = e.target.closest('.p-row');
