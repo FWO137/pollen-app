@@ -1,3 +1,4 @@
+import { readHistory } from '../lib/history-store.mjs';
 import { locationSignature } from '../lib/pollen-helpers.mjs';
 import { error, json, storeFor, validCoordinates } from '../lib/api.mjs';
 
@@ -10,7 +11,7 @@ export default async (req, context) => {
   };
   const lat = parse('lat'), lon = parse('lon');
   if (!validCoordinates(lat, lon)) return error(400, 'Invalid lat/lon');
-  const history = (await storeFor('pollen-history', context).get(locationSignature({ lat, lon }), { type: 'json' })) ?? [];
+  const history = await readHistory(storeFor('pollen-history', context), locationSignature({ lat, lon }));
   return json({ history });
 };
 

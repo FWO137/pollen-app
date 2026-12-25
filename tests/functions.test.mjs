@@ -23,6 +23,7 @@ process.env.VAPID_PRIVATE_KEY = 'test-private-key';
 const stores = new Map();
 let nextEtag = 0;
 let failSnapshotFinal = false;
+let failHistoryWrite = false;
 function fakeGetStore(name) {
   if (!stores.has(name)) stores.set(name, new Map());
   const data = stores.get(name);
@@ -30,6 +31,7 @@ function fakeGetStore(name) {
     async setJSON(key, value, options = {}) {
       const current = data.get(key);
       if ((options.onlyIfNew && current) || (options.onlyIfMatch && current?.etag !== options.onlyIfMatch)) return { modified: false };
+      if (failHistoryWrite && name === 'pollen-history') throw new Error('simulated unavailable history store');
       if (failSnapshotFinal && name === 'pollen-snapshots' && current?.data?.pending && !value.pending) {
         failSnapshotFinal = false;
         throw new Error('simulated interruption after sending');
@@ -673,4 +675,84 @@ test('quality: backend chooses fresh model fallback instead of stale ePIN/DWD; s
   const latest = (await historyStore.get('48.14,11.58')).at(-1);
   assert.equal(latest.pollens.grass.source, 'dwd');
   assert.equal(sentPushes.length, 0, 'a source switch is not an increase from the same source');
+});
+
+test('reference history: bounded schedule covers all 17 fixed cities without push subscriptions or VAPID', async () => {
+  stores.clear();
+  sentPushes.length = 0;
+  const { default: collect, citiesForRun, config } = await import('../netlify/functions/collect-history.mjs');
+  const batches = [0, 2, 4].map(hour => citiesForRun(new Date(Date.UTC(2026, 8, 28, hour))));
+  assert.equal(new Set(batches.flat().map(loc => loc.name)).size, 17);
+  assert.ok(batches.every(batch => batch.length <= 6));
+  assert.equal(config.schedule, '15 */2 * * *');
+  const original = globalThis.fetch;
+  const prev = process.env.VAPID_PRIVATE_KEY;
+  delete process.env.VAPID_PRIVATE_KEY;
+  let requests = 0;
+  globalThis.fetch = async url => { requests++; return pollenFetch(45)(url); };
+  try {
+    const expected = citiesForRun();
+    const res = await collect(undefined, { deploy: { context: 'production' } });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).saved, expected.length);
+    assert.ok(requests <= expected.length + 2, 'shared DWD/ePIN per batch');
+    assert.equal((await fakeGetStore('push-subscriptions').list()).blobs.length, 0);
+    assert.equal(sentPushes.length, 0);
+    for (const loc of expected) {
+      const res = await historyHandler(getRequest(`http://localhost/x?lat=${loc.lat}&lon=${loc.lon}`));
+      assert.equal((await res.json()).history[0].pollens.grass.level, 'medium');
+    }
+    const before = requests;
+    assert.equal((await (await collect(undefined, { deploy: { context: 'deploy-preview' } })).json()).status, 'preview-skipped');
+    assert.equal(requests, before);
+  } finally { globalThis.fetch = original; process.env.VAPID_PRIVATE_KEY = prev; }
+});
+
+test('reference history: one failing city does not discard other city samples', async () => {
+  stores.clear();
+  const { default: collect, citiesForRun } = await import('../netlify/functions/collect-history.mjs');
+  const original = globalThis.fetch;
+  const cities = citiesForRun();
+  const failed = cities[0];
+  globalThis.fetch = async url => {
+    if (String(url).includes('air-quality-api') && Number(new URL(url).searchParams.get('latitude')) === failed.lat) return { ok: false };
+    return pollenFetch(45)(url);
+  };
+  try {
+    const res = await collect();
+    assert.deepEqual(await res.json(), { scheduled: cities.length, saved: cities.length - 1, failed: 1 });
+  } finally { globalThis.fetch = original; }
+});
+
+test('history: concurrent writes keep newest sample and a separate day, old rows out of calendar window', async () => {
+  stores.clear();
+  const { recordHistory } = await import('../netlify/lib/history-store.mjs');
+  const { default: PollenLogic } = await import('../pollen-logic.js');
+  const today = PollenLogic.addDays(berlinDate(), -1), yesterday = PollenLogic.addDays(today, -1), old = PollenLogic.addDays(today, -90);
+  const sample = (date, value, hour) => {
+    const referenceDate = new Date(date + 'T' + hour + ':00:00Z');
+    const { days } = PollenLogic.prepareForecast({ rawOM: { hourly: { time: [date + 'T12:00'], grass_pollen: [value] } }, referenceDate });
+    return { dateStr: date, pollens: days[0].pollens, recordedAt: referenceDate.toISOString() };
+  };
+  const store = fakeGetStore('pollen-history');
+  const key = '48.14,11.58';
+  await store.setJSON(key, [{ date: old, ...sample(old, 80, '10') }]);
+  await Promise.all([recordHistory(store, key, sample(today, 80, '10')),
+    recordHistory(store, key, sample(today, 5, '09')), recordHistory(store, key, sample(yesterday, 7, '10'))]);
+  const { history } = await (await historyHandler(getRequest('http://localhost/x?lat=48.14&lon=11.58'))).json();
+  assert.deepEqual(history.map(row => row.date), [yesterday, today]);
+  assert.equal(history[1].pollens.grass.display, '80');
+});
+
+test('scheduler: temporary history storage failure does not block valid push changes', async () => {
+  stores.clear();
+  sentPushes.length = 0;
+  await seed('history-isolated');
+  await runWithFetch(pollenFetch(0));
+  failHistoryWrite = true;
+  try {
+    await runWithFetch(pollenFetch(45));
+    assert.equal(sentPushes.length, 1);
+    assert.equal(sentPushes[0].subscription.endpoint, endpoint('history-isolated'));
+  } finally { failHistoryWrite = false; }
 });

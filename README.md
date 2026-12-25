@@ -107,3 +107,65 @@ Verify in the deploy preview with multiple locations, then test on an installed
 PWA (source labels, day tabs, offline/reconnect). Mocked tests cannot guarantee
 real-provider availability or live device push delivery; thresholds can be
 tuned after observing actual provider update delays.
+
+## Phase 3 — modular app and independent pollen history
+
+The PWA is still static Vanilla JavaScript; no bundler, framework or new npm
+dependency. Use HTTP(S) (for local development, `node tests/e2e/serve.mjs`);
+native ES modules are not intended to run from a double-clicked `file://` URL.
+
+- `index.html`: static page structure, metadata and script/style references
+  (about 4 KB instead of 100 KB).
+- `app/bootstrap.js` / `app/main.mjs`: boot error recovery and event wiring.
+- `app/state.mjs` / `app/location.mjs`: application state, location picker
+  and GPS; `app/api.mjs` / `app/forecast.mjs`: data access and orchestration.
+- `app/storage.mjs`, `app/history.mjs`, `app/settings.mjs`, `app/push.mjs`:
+  device cache/diary, history, preferences and notification subscription.
+- `app/ui/` and `app/styles.css`: forecast, symptom, trend and status UI.
+  Pure pollen/date/history rules remain shared with the backend in
+  `pollen-logic.js`.
+
+The service worker precaches all shell modules and styles; when changing
+the shell, update its asset list and bump the cache version. The browser
+CSP now prohibits inline scripts (dynamic style attributes remain allowed).
+Tests check shell files, a missing module, and a real offline reload.
+
+### History without notifications
+
+- Every successful **current-day** forecast retrieval stores a validated
+  daily snapshot on the device, even with no push subscription. These samples
+  are keyed by the rounded location/source cell; the most recently used
+  eight cells keep up to 90 **calendar** days, not 90 arbitrary readings.
+  No new user coordinates, identifiers, symptom data or client-supplied
+  pollen values are written to the server. Existing history reads send
+  rounded coordinates only. The server history is also cached locally.
+- A separate scheduled function, `collect-history.mjs`, collects the 17
+  fixed reference cities in the app, in three bounded batches of at most
+  six cities. It runs at minute 15 every two hours (one collection per city
+  every six hours under normal scheduling), sharing DWD/ePIN requests within
+  each run. It does not read push subscriptions or VAPID keys. At most 68
+  extra city-specific model requests per day plus shared source requests.
+  It is skipped in deploy previews. Check production logs after rollout.
+- The existing push job still records samples for subscribed locations.
+  Both jobs use a conditional-write history helper; concurrent writes keep
+  the newest valid sample on a date, and a history write error does not
+  block push delivery. The GET endpoint returns at most 90 calendar days;
+  active histories are pruned on write. Inactive existing server blobs
+  are filtered on read, not globally deleted.
+- 7 / 30 / 90-day views use a continuous date axis with explicit missing
+  days (not zero), both for overall/selected-allergen data and individual
+  pollen. Tap a date for the snapshot value, source/capture information and
+  the device-local symptom note. Older samples with valid source values
+  but no documented capture time are labelled accordingly.
+- No retrospective data is fabricated. Arbitrary GPS locations without a
+  push subscription accumulate local samples when the app is used, not
+  while it is closed. Automatic background collection without push is
+  limited to the predefined reference cities. Symptoms remain
+  device-local and date-based, not tied to a location; the chart is a
+  comparison of recorded days, not a medical correlation analysis.
+
+Existing forecast cache, diary, theme and allergen keys are unchanged.
+There is no data migration or VAPID change. Before merging, verify the
+Netlify deploy preview and an installed iOS PWA's offline reload and push
+subscription. The live scheduled collector will only run after deployment;
+automated function tests use fixtures and in-memory Blob stores.

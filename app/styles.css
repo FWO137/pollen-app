@@ -1,0 +1,635 @@
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:   #F3F4F1;
+  --bdr:  rgba(0,0,0,0.08);
+  --t1:   #111410;
+  --t2:   rgba(17,20,16,0.50);
+  --t3:   rgba(17,20,16,0.26);
+
+  --c-none: #9CA3AF;
+  --c-low:  #15803D;
+  --c-med:  #B45309;
+  --c-high: #C2410C;
+  --c-vhi:  #B91C1C;
+
+  --accent: #9A6F00;
+  --glow-a: 0.22;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg:   #090B09;
+    --bdr:  rgba(255,255,255,0.08);
+    --t1:   #E6E8E3;
+    --t2:   rgba(230,232,227,0.46);
+    --t3:   rgba(230,232,227,0.24);
+
+    --c-none: #6B7280;
+    --c-low:  #4ADE80;
+    --c-med:  #FBBF24;
+    --c-high: #FB923C;
+    --c-vhi:  #F87171;
+
+    --accent: #CCA020;
+    --glow-a: 0.36;
+  }
+}
+:root[data-theme="dark"] {
+  --bg:   #090B09; --bdr: rgba(255,255,255,0.08);
+  --t1:   #E6E8E3; --t2: rgba(230,232,227,0.46); --t3: rgba(230,232,227,0.24);
+  --c-none: #6B7280; --c-low: #4ADE80; --c-med: #FBBF24;
+  --c-high: #FB923C; --c-vhi: #F87171;
+  --accent: #CCA020; --glow-a: 0.36;
+}
+
+html { background: var(--bg); }
+
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* No focus styling existed anywhere before this — unusable via an
+   external keyboard or Switch Control, which don't use mouse/touch
+   and rely entirely on a visible focus indicator. :focus-visible
+   (not :focus) keeps mouse/touch clicks free of an outline. */
+a:focus-visible, button:focus-visible, summary:focus-visible, [role="button"]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+body {
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+               'Segoe UI', sans-serif;
+  background: var(--bg);
+  color: var(--t1);
+  min-height: 100dvh;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  overflow-x: hidden;
+}
+
+/* ── Atmospheric glow ── */
+.glow-ring {
+  position: fixed;
+  top: -80px; left: 50%;
+  transform: translateX(-50%);
+  width: 800px; height: 440px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  transition: background 1s ease;
+}
+.glow-ring.l-none     { background: radial-gradient(ellipse at 50% 30%, rgba(156,163,175,var(--glow-a)) 0%, transparent 65%); }
+.glow-ring.l-low      { background: radial-gradient(ellipse at 50% 30%, rgba(74,222,128,var(--glow-a))  0%, transparent 65%); }
+.glow-ring.l-medium   { background: radial-gradient(ellipse at 50% 30%, rgba(251,191,36,var(--glow-a))  0%, transparent 65%); }
+.glow-ring.l-high     { background: radial-gradient(ellipse at 50% 30%, rgba(251,146,60,var(--glow-a))  0%, transparent 65%); }
+.glow-ring.l-very-high{ background: radial-gradient(ellipse at 50% 30%, rgba(248,113,113,var(--glow-a)) 0%, transparent 65%); }
+
+/* ── App shell ── */
+.app {
+  position: relative;
+  z-index: 1;
+  max-width: 480px;
+  margin: 0 auto;
+  padding:
+    calc(env(safe-area-inset-top, 0px) + 28px)
+    calc(env(safe-area-inset-right, 0px) + 22px)
+    calc(env(safe-area-inset-bottom, 0px) + 64px)
+    calc(env(safe-area-inset-left, 0px) + 22px);
+}
+
+/* ── Header ── */
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 52px;
+}
+.header .location-btn { flex-shrink: 0; }
+
+.location-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--t2);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  min-height: 44px;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.location-btn.loading { opacity: 0.4; pointer-events: none; }
+
+.loc-pulse {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--t3);
+  flex-shrink: 0;
+  transition: background 0.4s ease;
+}
+/* color the dot when data is loaded — JS adds a level class to .header */
+.header.l-none     .loc-pulse { background: var(--c-none); }
+.header.l-low      .loc-pulse { background: var(--c-low);  }
+.header.l-medium   .loc-pulse { background: var(--c-med);  }
+.header.l-high     .loc-pulse { background: var(--c-high); }
+.header.l-very-high.loc-pulse { background: var(--c-vhi);  }
+
+/* ── Day tabs ── */
+.day-tabs {
+  display: flex;
+  gap: 14px;
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.day-tabs::-webkit-scrollbar { display: none; }
+/* No flex-grow/justify-content:flex-end here on purpose: with more tabs
+   than fit (up to 7), flex-end packs overflow toward the *start*, which
+   a plain LTR container can't scroll to (scrollLeft can't go negative)
+   — "Heute" would be permanently unreachable. Left-aligned + shrinkable
+   lets .header's own justify-content:space-between push this flush to
+   the right when everything fits, while overflow-x:auto scrolls
+   naturally left-to-right once it doesn't. */
+
+.day-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  align-items: flex-end;
+  gap: 1px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--t3);
+  background: none;
+  border: none;
+  padding: 4px 0;
+  cursor: pointer;
+  touch-action: manipulation;
+  min-height: 44px;
+  justify-content: center;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: color 0.15s;
+}
+.day-tab.active { color: var(--t1); font-weight: 700; }
+
+.day-tab::after {
+  content: '';
+  position: absolute;
+  left: 0; right: 0; bottom: -4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleX(0.5);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.day-tab.active::after { opacity: 1; transform: scaleX(1); }
+
+.tab-date {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--t3);
+}
+.day-tab.active .tab-date { color: var(--t2); }
+
+/* ── Hero (built by JS into #summary) ── */
+.hero { margin-bottom: 52px; }
+
+.hero-eyebrow {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.10em;
+  color: var(--t3);
+  margin-bottom: 10px;
+}
+
+.hero-level {
+  font-size: clamp(52px, 16vw, 76px);
+  font-weight: 900;
+  letter-spacing: -0.04em;
+  line-height: 0.88;
+  margin-bottom: 18px;
+  transition: color 0.5s ease;
+}
+.hero-level.l-none      { color: var(--c-none); }
+.hero-level.l-low       { color: var(--c-low);  }
+.hero-level.l-medium    { color: var(--c-med);  }
+.hero-level.l-high      { color: var(--c-high); }
+.hero-level.l-very-high { color: var(--c-vhi);  }
+
+.hero-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--t2);
+}
+.hero-meta strong { font-weight: 600; color: var(--t1); }
+.hero-sep { width: 3px; height: 3px; border-radius: 50%; background: var(--t3); flex-shrink: 0; }
+
+.rain-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bdr);
+  font-size: 12.5px;
+  color: var(--t2);
+}
+.rain-hint .ri { font-size: 14px; flex-shrink: 0; }
+
+.geo-fail {
+  margin-bottom: 28px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bdr);
+  font-size: 13px;
+  color: var(--t2);
+  line-height: 1.45;
+}
+.geo-fail p { margin-bottom: 8px; }
+.geo-fail .share-btn { font-size: 13px; min-height: 44px; }
+
+/* ── Pollen list (built by JS into #content) ── */
+.list-head {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.10em;
+  color: var(--t3);
+  margin-bottom: 2px;
+}
+
+.pollen-list { display: flex; flex-direction: column; }
+
+.p-row {
+  display: grid;
+  grid-template-columns: 98px 1fr 76px;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--bdr);
+  animation: fadeIn 0.3s ease both;
+  cursor: pointer;
+  touch-action: manipulation;
+  border-radius: 8px;
+}
+.p-row.selected { background: var(--bdr); }
+
+@keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+.p-row:nth-child(1)  { animation-delay:  0ms; }
+.p-row:nth-child(2)  { animation-delay: 30ms; }
+.p-row:nth-child(3)  { animation-delay: 60ms; }
+.p-row:nth-child(4)  { animation-delay: 90ms; }
+.p-row:nth-child(5)  { animation-delay:120ms; }
+
+.p-name {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--t1);
+  white-space: nowrap;
+}
+.p-source { display: block; font-size: 9px; font-weight: 400; color: var(--t3); white-space: normal; margin-top: 3px; line-height: 1.25; }
+.np-source { color: var(--t3); font-size: 10px; white-space: nowrap; }
+.quality-coverage { color: var(--t2); font-size: 11px; line-height: 1.5; margin-top: 8px; }
+.stand-line p { margin: 0 0 4px; }
+.stand-line a { color: inherit; text-decoration-color: var(--bdr); }
+.data-notice { color: var(--t2); }
+.p-icon {
+  display: inline-block;
+  font-size: 13px;
+  margin-right: 5px;
+  filter: saturate(0.85);
+}
+
+.p-track {
+  height: 3px;
+  border-radius: 1.5px;
+  background: var(--bdr);
+  position: relative;
+  overflow: hidden;
+}
+.p-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--pct, 0%);
+  border-radius: 1.5px;
+  transition: width 0.6s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.l-none     .p-fill { background: var(--c-none); opacity: 0.35; }
+.l-low      .p-fill { background: var(--c-low);  }
+.l-medium   .p-fill { background: var(--c-med);  }
+.l-high     .p-fill { background: var(--c-high); }
+.l-very-high.p-fill { background: var(--c-vhi);  }
+.p-row.l-very-high .p-fill { background: var(--c-vhi); }
+
+.p-val {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+  transition: color 0.5s ease;
+}
+.p-val .u { font-size: 10px; font-weight: 400; color: var(--t3); margin-left: 2px; }
+
+.p-row.l-none      .p-val { color: var(--t3); font-weight: 400; }
+.p-row.l-low       .p-val { color: var(--c-low);  }
+.p-row.l-medium    .p-val { color: var(--c-med);  }
+.p-row.l-high      .p-val { color: var(--c-high); }
+.p-row.l-very-high .p-val { color: var(--c-vhi);  }
+
+/* ── No-pollen group ── */
+.no-pollen {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 13px 0 0;
+}
+.np-label {
+  font-size: 10px; font-weight: 700;
+  text-transform: uppercase; letter-spacing: 0.09em;
+  color: var(--t3); white-space: nowrap;
+}
+.np-list { font-size: 12px; color: var(--t2); line-height: 1.7; }
+
+/* ── Stand / source line ── */
+.stand-line {
+  margin-top: 20px;
+  font-size: 11px;
+  color: var(--t3);
+  line-height: 1.7;
+}
+
+.share-btn {
+  display: block;
+  margin-top: 6px;
+  font-family: inherit; font-size: 11px; color: var(--t2);
+  background: none; border: none; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--bdr);
+  touch-action: manipulation;
+}
+
+/* ── Trend (last 7 days) ── */
+.trend-wrap { margin-top: 28px; }
+.trend-label-row {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 12px;
+}
+.trend-label {
+  font-size: 10px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.10em; color: var(--t3);
+}
+.trend-clear {
+  font-family: inherit; font-size: 10px; color: var(--t2);
+  background: none; border: none; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--bdr);
+  touch-action: manipulation;
+}
+.trend-empty {
+  font-size: 12px; color: var(--t2); line-height: 1.6;
+  margin: 0 0 10px;
+}
+.trend-row { display: flex; gap: 10px; }
+.trend-day { display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.trend-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+.trend-dot.l-none      { background: var(--c-none); opacity: 0.5; }
+.trend-dot.l-low       { background: var(--c-low); }
+.trend-dot.l-medium    { background: var(--c-med); }
+.trend-dot.l-high      { background: var(--c-high); }
+.trend-dot.l-very-high { background: var(--c-vhi); }
+/* Distinct from l-none (a confirmed zero reading): this pollen simply
+   wasn't tracked/reported at all on that day. */
+.trend-dot.unknown     { background: transparent; border: 1px dashed var(--t3); }
+.trend-date { font-size: 9px; color: var(--t3); }
+.trend-date.today { color: var(--t1); font-weight: 600; }
+.trend-legend {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 10px; font-size: 10px; color: var(--t3);
+}
+.legend-mark { width: 7px; height: 7px; border-radius: 50%; background: var(--t3); flex-shrink: 0; }
+.legend-mark.sq { border-radius: 2px; }
+
+/* ── Symptom diary ── */
+/* Rounded squares (not circles like .trend-dot) so the user's own
+   entries stay distinguishable from pollen levels in the trend view.
+   Colors mirror the pollen scale on purpose — leicht/mittel/stark line
+   up with low/medium/high, so matching days read as matching colors. */
+.sym-dot { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+.sym-dot.s-none     { background: var(--c-none); opacity: 0.5; }
+.sym-dot.s-mild     { background: var(--c-low); }
+.sym-dot.s-moderate { background: var(--c-med); }
+.sym-dot.s-severe   { background: var(--c-high); }
+.sym-dot.unknown    { background: transparent; border: 1px dashed var(--t3); }
+
+.symptom-card {
+  margin-bottom: 40px;
+  padding: 14px 16px;
+  border: 1px solid var(--bdr);
+  border-radius: 14px;
+}
+.symptom-card .hero-eyebrow { margin-bottom: 12px; }
+.sym-options { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.sym-opt {
+  display: inline-flex; align-items: center; gap: 7px;
+  background: none;
+  border: 1px solid var(--bdr);
+  border-radius: 20px;
+  padding: 7px 13px;
+  font-family: inherit; font-size: 13px; font-weight: 500;
+  color: var(--t1); cursor: pointer;
+  touch-action: manipulation; min-height: 36px;
+  -webkit-user-select: none; user-select: none;
+}
+.sym-opt:active { opacity: 0.6; }
+.sym-opt[aria-pressed="true"] { border-color: var(--t2); background: var(--bdr); font-weight: 700; }
+/* 16px: anything smaller makes iOS Safari zoom the page on focus. */
+.sym-note {
+  display: block; width: 100%;
+  font-family: inherit; font-size: 16px; color: var(--t1);
+  background: none;
+  border: 1px solid var(--bdr); border-radius: 10px;
+  padding: 8px 12px;
+}
+.sym-note::placeholder { color: var(--t3); }
+.sym-note:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sym-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin-top: 8px; font-size: 11px; color: var(--t3);
+}
+.sym-summary {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  font-family: inherit; font-size: 13px; color: var(--t2); text-align: left;
+  background: none; border: none; padding: 0; cursor: pointer;
+  touch-action: manipulation; min-height: 36px;
+}
+.sym-summary strong { color: var(--t1); font-weight: 600; }
+.sym-summary-note {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--t3);
+}
+.sym-edit { margin-left: auto; font-size: 11px; text-decoration: underline; text-decoration-color: var(--bdr); }
+
+/* ── State views ── */
+.state-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 80px 0;
+  gap: 12px;
+}
+.state-view p { font-size: 14px; color: var(--t2); text-align: center; }
+.state-view .err-detail { font-size: 11px; color: var(--t3); }
+
+.spinner {
+  width: 22px; height: 22px;
+  border: 2px solid var(--bdr);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.retry-btn {
+  margin-top: 4px;
+  background: var(--t1);
+  color: var(--bg);
+  border: none;
+  border-radius: 22px;
+  padding: 10px 22px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  min-height: 44px;
+}
+
+/* ── Location picker ── */
+.location-picker { padding: 4px 0 8px; }
+
+.picker-hint {
+  font-size: 14px; color: var(--t2); line-height: 1.55; margin-bottom: 24px;
+}
+.picker-hint strong { color: var(--t1); display: block; font-size: 16px; margin-bottom: 4px; }
+
+.picker-debug {
+  font-size: 11px; font-family: ui-monospace, monospace; color: var(--t3);
+  line-height: 1.5; margin: -14px 0 20px; word-break: break-word;
+}
+
+.picker-section { margin-bottom: 20px; }
+.picker-section-label {
+  font-size: 10px; font-weight: 700; text-transform: uppercase;
+  letter-spacing: 0.08em; color: var(--t3); margin-bottom: 10px;
+}
+.picker-pills { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.picker-pill {
+  background: none;
+  border: 1px solid var(--bdr);
+  border-radius: 20px;
+  padding: 7px 15px;
+  font-family: inherit; font-size: 13px; font-weight: 500;
+  color: var(--t1); cursor: pointer;
+  touch-action: manipulation; min-height: 36px;
+  -webkit-user-select: none; user-select: none;
+}
+.picker-pill:active { opacity: 0.6; }
+
+.picker-retry {
+  display: flex; align-items: center; gap: 6px;
+  background: none; border: none;
+  font-family: inherit; font-size: 14px; font-weight: 500;
+  color: var(--accent); cursor: pointer;
+  touch-action: manipulation; padding: 0; min-height: 44px; margin-bottom: 20px;
+}
+
+/* ── Footer ── */
+/* Informational text (not purely decorative), so it uses --t2 rather
+   than the very low-contrast --t3 used for hairline/label accents. */
+.footer {
+  margin-top: 48px;
+  font-size: 11px;
+  color: var(--t2);
+  line-height: 2.0;
+}
+.footer a { color: var(--t2); text-decoration: underline; text-decoration-color: var(--bdr); }
+
+.theme-toggle {
+  font-family: inherit; font-size: 11px; color: var(--t2);
+  background: none; border: none; padding: 0; cursor: pointer;
+  text-decoration: underline; text-decoration-color: var(--bdr);
+  touch-action: manipulation;
+}
+.theme-toggle:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
+
+.notify-hint { font-size: 11px; color: var(--t3); }
+
+/* ── Meine Allergene ── */
+.allergen-settings summary { display: inline; list-style: none; }
+.allergen-settings summary::-webkit-details-marker { display: none; }
+.allergen-list {
+  display: flex; flex-wrap: wrap; gap: 0 14px;
+  padding: 4px 0 2px;
+}
+.allergen-opt {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; color: var(--t2);
+  min-height: 32px; cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none; user-select: none;
+}
+.allergen-opt input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+.allergen-opt input:disabled + span { opacity: 0.6; }
+
+/* Pollen outside the user's selection stay in the DOM (so toggling is
+   just a class flip, no re-render) but fade into the background. Set
+   on the row's children, not .p-row itself: its fadeIn animation
+   (fill-mode: both) would otherwise pin the row's own opacity at 1. */
+.p-row.not-mine > *, .np-item.not-mine { opacity: 0.3; transition: opacity 0.2s ease; }
+
+/* ── Calendar history — 7 / 30 / 90 days ── */
+.trend-ranges { display: flex; gap: 6px; margin-bottom: 12px; }
+.trend-ranges button {
+  font: inherit; font-size: 11px; color: var(--t2);
+  background: none; border: 1px solid var(--bdr); border-radius: 999px;
+  min-height: 34px; padding: 5px 12px; cursor: pointer;
+}
+.trend-ranges button[aria-pressed="true"] { color: var(--t1); border-color: var(--t2); font-weight: 600; }
+.trend-wrap { min-width: 0; max-width: 100%; }
+.trend-scroll { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; padding: 3px 1px 5px; }
+.trend-row { width: max-content; min-width: 100%; gap: 4px; }
+.trend-day {
+  font: inherit; border: 1px solid transparent; background: none; color: inherit;
+  flex: 1 0 42px; min-width: 42px; padding: 7px 2px; border-radius: 8px; cursor: pointer;
+}
+.trend-day[aria-pressed="true"] { border-color: var(--bdr); background: var(--bdr); }
+.trend-date { font-size: 10px; white-space: nowrap; color: var(--t2); }
+.trend-detail, .trend-hint { font-size: 11px; color: var(--t2); line-height: 1.5; margin-top: 8px; overflow-wrap: anywhere; }
+.trend-legend { flex-wrap: wrap; color: var(--t2); }
+
+.legend-mark.unknown { background: transparent; border: 1px dashed var(--t2); }

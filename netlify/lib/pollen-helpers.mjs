@@ -12,7 +12,11 @@ async function fetchJson(url) {
 
 // Same source freshness/validation/merge policy as the browser. The
 // scheduler never falls back to the wrong date or invalid measurements.
-export async function fetchTodayPollens(location) {
+export async function fetchTodayPollens(location, { rawSources = new Map() } = {}) {
+  const sharedFetch = (url) => {
+    if (!rawSources.has(url)) rawSources.set(url, fetchJson(url).catch(() => null));
+    return rawSources.get(url);
+  };
   const { lat, lon, country, dwd } = location;
   const dwdRegion = country === 'DE' ? dwd ?? null : null;
   const stationId = nearestLglStation(lat, lon)?.id ?? null;
@@ -22,14 +26,15 @@ export async function fetchTodayPollens(location) {
 
   const [rawOM, rawDwd, rawLgl] = await Promise.all([
     fetchJson(omUrl).catch(() => null),
-    dwdRegion != null ? fetchJson(DWD_URL).catch(() => null) : null,
-    stationId ? fetchJson(LGL_URL).catch(() => null) : null,
+    dwdRegion != null ? sharedFetch(DWD_URL) : null,
+    stationId ? sharedFetch(LGL_URL) : null,
   ]);
 
-  const { days, sourceStates } = prepareForecast({ rawOM, rawDwd, rawLgl, dwdRegion, stationId });
+  const referenceDate = new Date();
+  const { days, sourceStates } = prepareForecast({ rawOM, rawDwd, rawLgl, dwdRegion, stationId, referenceDate });
   const today = days[0];
   if (!Object.values(today.pollens).some(Boolean)) throw new Error('No current pollen data');
-  return { dateStr: today.date, pollens: today.pollens, sourceStates };
+  return { dateStr: today.date, pollens: today.pollens, sourceStates, recordedAt: referenceDate.toISOString() };
 }
 
 export function locationSignature(loc) {

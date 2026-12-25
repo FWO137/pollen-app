@@ -10,6 +10,7 @@ const PORT = process.env.PORT ? Number(process.env.PORT) : 8934;
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
@@ -25,7 +26,8 @@ createServer(async (req, res) => {
     const filePath = normalize(join(ROOT, relPath));
     if (!filePath.startsWith(ROOT)) { res.writeHead(403); res.end(); return; }
     const body = await readFile(filePath);
-    res.writeHead(200, { 'Content-Type': MIME[extname(filePath)] || 'application/octet-stream' });
+    res.writeHead(200, { 'Content-Type': MIME[extname(filePath)] || 'application/octet-stream',
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://air-quality-api.open-meteo.com https://api.open-meteo.com https://nominatim.openstreetmap.org; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" });
     res.end(body);
   } catch {
     res.writeHead(404);

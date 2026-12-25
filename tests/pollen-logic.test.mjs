@@ -9,7 +9,7 @@ const {
   berlinDateStr, prepareForecast, sanitizeCachedForecast, isFreshPollenEntry, pollenCoverage,
   pollenDisplay, diffTodayPollens, formatChangeNotification,
   SYMPTOM_KEEP_DAYS, SYMPTOM_NOTE_MAX,
-  localDateStr, addDays, sanitizeSymptomEntries, pruneSymptomEntries, upsertSymptomEntry, mergeSymptomsWithHistory,
+  localDateStr, addDays, sanitizeSymptomEntries, pruneSymptomEntries, upsertSymptomEntry, mergeSymptomsWithHistory, makeHistoryEntry, mergePollenHistory, HISTORY_KEEP_DAYS,
 } = PollenLogic;
 
 test('haversineKm: same point is 0', () => {
@@ -480,57 +480,92 @@ test('pruneSymptomEntries: keeps exactly the last keepDays calendar days', () =>
   assert.deepEqual(pruneSymptomEntries(entries, '2026-09-28', 8).map((e) => e.date), ['2026-09-21', '2026-09-28']);
 });
 
-test('mergeSymptomsWithHistory: lines up symptom entries with pollen history by date', () => {
+test('calendar trend aligns symptoms and pollen, preserving date gaps', () => {
   const history = [
-    { date: '2026-09-26', overall: 'high', pollens: {} },
+    { date: '2026-09-24', overall: 'high', pollens: {} },
     { date: '2026-09-27', overall: 'low', pollens: {} },
   ];
   const symptoms = [
-    { date: '2026-09-26', severity: 'severe', note: '' },
-    { date: '2026-09-28', severity: 'mild', note: '' }, // no history for today yet
+    { date: '2026-09-24', severity: 'severe', note: '' },
+    { date: '2026-09-28', severity: 'mild', note: '' },
   ];
   const rows = mergeSymptomsWithHistory(history, symptoms, '2026-09-28');
-  assert.deepEqual(rows.map((r) => r.date), ['2026-09-26', '2026-09-27', '2026-09-28']);
-  assert.equal(rows[0].pollen.overall, 'high');
-  assert.equal(rows[0].symptom.severity, 'severe');
-  assert.equal(rows[1].symptom, null); // history but no entry that day
-  assert.equal(rows[2].pollen, null);  // entry but no history that day
-  assert.equal(rows[2].symptom.severity, 'mild');
+  assert.equal(rows.length, 7);
+  assert.equal(rows[0].date, '2026-09-22');
+  assert.equal(rows[2].pollen.overall, 'high');
+  assert.equal(rows[2].symptom.severity, 'severe');
+  assert.equal(rows[3].pollen, null);
+  assert.equal(rows[5].symptom, null);
+  assert.equal(rows[6].pollen, null);
+  assert.equal(rows[6].symptom.severity, 'mild');
 });
 
-test('mergeSymptomsWithHistory: with no symptoms it is exactly the last `days` history entries (existing trend behavior)', () => {
-  const history = Array.from({ length: 10 }, (_, i) => ({ date: addDays('2026-08-01', i), overall: 'low', pollens: {} }));
-  const rows = mergeSymptomsWithHistory(history, [], '2026-09-28', 7);
-  assert.deepEqual(rows.map((r) => r.date), history.slice(-7).map((h) => h.date));
-  assert.ok(rows.every((r) => r.symptom === null));
-});
-
-test('mergeSymptomsWithHistory: no pollen history (not subscribed) still returns the symptom entries alone', () => {
-  const symptoms = [
-    { date: '2026-09-27', severity: 'moderate', note: '' },
-    { date: '2026-09-28', severity: 'none', note: '' },
-  ];
-  for (const history of [null, []]) {
-    const rows = mergeSymptomsWithHistory(history, symptoms, '2026-09-28');
-    assert.deepEqual(rows.map((r) => r.date), ['2026-09-27', '2026-09-28']);
-    assert.ok(rows.every((r) => r.pollen === null));
-    assert.equal(rows[0].symptom.severity, 'moderate');
+test('calendar trend supports 7/30/90 days and does not compress gaps', () => {
+  const today = '2026-09-28';
+  const history = [{ date: '2026-08-01', overall: 'low', pollens: {} }];
+  for (const n of [7, 30, 90]) {
+    const rows = mergeSymptomsWithHistory(history, [], today, n);
+    assert.equal(rows.length, n);
+    assert.equal(rows[0].date, addDays(today, 1 - n));
+    assert.equal(rows.at(-1).date, today);
+    assert.equal(rows.filter(r => r.pollen).length, n === 90 ? 1 : 0);
+    assert.ok(rows.every(r => r.symptom === null));
   }
 });
 
-test('mergeSymptomsWithHistory: ignores symptom entries outside the recent window (too old, or dated in the future)', () => {
+test('calendar trend can show symptoms alone and excludes out-of-range and future dates', () => {
   const symptoms = [
-    { date: '2026-09-14', severity: 'severe', note: '' }, // 15 days back -> outside a 14-day window
-    { date: '2026-09-15', severity: 'mild', note: '' },   // 14th day back incl. today -> inside
-    { date: '2026-09-29', severity: 'mild', note: '' },   // tomorrow (device clock changed) -> ignored
+    { date: '2026-09-14', severity: 'severe', note: '' },
+    { date: '2026-09-27', severity: 'moderate', note: '' },
+    { date: '2026-09-29', severity: 'mild', note: '' },
+    { date: '2026-09-31', severity: 'none', note: '' },
   ];
-  const rows = mergeSymptomsWithHistory(null, symptoms, '2026-09-28', 7, 14);
-  assert.deepEqual(rows.map((r) => r.date), ['2026-09-15']);
+  const rows = mergeSymptomsWithHistory(null, symptoms, '2026-09-28');
+  assert.ok(rows.every(r => r.pollen === null));
+  assert.deepEqual(rows.filter(r => r.symptom).map(r => r.date), ['2026-09-27']);
+  assert.ok(mergeSymptomsWithHistory([], [], '2026-09-28').every(r => !r.pollen && !r.symptom));
 });
 
-test('mergeSymptomsWithHistory: no data from either side -> empty list', () => {
-  assert.deepEqual(mergeSymptomsWithHistory(null, null, '2026-09-28'), []);
-  assert.deepEqual(mergeSymptomsWithHistory([], [], '2026-09-28'), []);
+function historySample(date, grass = 45, time = '10:00:00') {
+  const referenceDate = new Date(date + 'T' + time + 'Z');
+  const { days } = prepareForecast({ rawOM: { hourly: { time: [date + 'T12:00'], grass_pollen: [grass] } }, referenceDate });
+  return makeHistoryEntry(date, days[0].pollens, referenceDate);
+}
+
+test('history samples preserve validated provenance and real zero, reject future day and expired data', () => {
+  const date = '2026-08-17';
+  const row = historySample(date, 0);
+  assert.equal(row.overall, 'none');
+  assert.equal(row.pollens.grass.source, 'om');
+  assert.equal(row.coverage.available, 1);
+  assert.equal(row.recordedAt, date + 'T10:00:00.000Z');
+  assert.equal(makeHistoryEntry('2026-08-18', row.pollens, new Date(date + 'T10:00:00Z')), null);
+  assert.equal(makeHistoryEntry('2026-08-19', row.pollens, new Date('2026-08-19T10:00:00Z')), null);
+  assert.equal(makeHistoryEntry(date, {}, new Date(date + 'T10:00:00Z')), null);
+});
+
+test('history merge retains 90 calendar days, deduplicates newest sample, rejects invalid and future rows', () => {
+  const today = '2026-09-28';
+  const inside = historySample(addDays(today, 1 - HISTORY_KEEP_DAYS), 7);
+  const old = historySample(addDays(today, -HISTORY_KEEP_DAYS), 7);
+  const earlier = historySample(today, 5, '06:00:00');
+  const newer = historySample(today, 60, '10:00:00');
+  const future = historySample(addDays(today, 1));
+  const rows = mergePollenHistory([[old, inside, newer, future, { date: '2026-09-31', pollens: {} }], [earlier]], today);
+  assert.deepEqual(rows.map(r => r.date), [inside.date, today]);
+  assert.equal(rows[1].pollens.grass.display, '60');
+  assert.equal(rows[0].pollens.grass.display, '7', 'past data is not revalidated as a current forecast');
+});
+
+test('history merge keeps validated legacy source data but never trusts a bare overall or invalid values', () => {
+  const row = historySample('2026-08-17', 45);
+  delete row.recordedAt;
+  const legacy = { date: '2026-08-16', pollens: { grass: { source: 'om', level: 'low', display: '7', unit: 'K/m³', pct: 20 } } };
+  const invalid = { date: '2026-08-15', overall: 'none', pollens: { grass: { source: 'bad', level: 'none', display: '0' } } };
+  const merged = mergePollenHistory([[row, legacy, invalid]], '2026-08-18');
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].recordedAt, null);
+  assert.equal(merged[1].pollens.grass.timestamp, row.pollens.grass.timestamp);
 });
 
 test('processOM: unavailable readings are not fabricated as zero pollen', () => {

@@ -10,15 +10,31 @@
 //
 // Pollen data itself is deliberately NOT cached here — that's already
 // handled by the app's own localStorage cache + fetch-timeout logic in
-// index.html, which understands data freshness. This worker only ever
+// app/, which understands data freshness. This worker only ever
 // touches same-origin shell assets and leaves every API call (DWD/LGL
 // redirects, Open-Meteo) to pass straight through untouched.
 
-const CACHE_NAME = 'pollen-shell-v2';
+const CACHE_NAME = 'pollen-shell-v3';
 const SHELL_PATHS = [
   '/',
   '/index.html',
   '/pollen-logic.js',
+  '/app/api.mjs',
+  '/app/bootstrap.js',
+  '/app/forecast.mjs',
+  '/app/history.mjs',
+  '/app/location.mjs',
+  '/app/logic.mjs',
+  '/app/main.mjs',
+  '/app/push.mjs',
+  '/app/settings.mjs',
+  '/app/state.mjs',
+  '/app/storage.mjs',
+  '/app/styles.css',
+  '/app/ui/forecast.mjs',
+  '/app/ui/status.mjs',
+  '/app/ui/symptoms.mjs',
+  '/app/ui/trend.mjs',
   '/manifest.webmanifest',
   '/apple-touch-icon.png',
   '/icons/icon-192.png',
@@ -39,7 +55,7 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((names) => Promise.all(names.filter((n) => n !== CACHE_NAME).map((n) => caches.delete(n))))
+      .then((names) => Promise.all(names.filter((n) => n.startsWith('pollen-shell-') && n !== CACHE_NAME).map((n) => caches.delete(n))))
       .then(() => self.clients.claim())
   );
 });
@@ -56,12 +72,14 @@ self.addEventListener('fetch', (event) => {
   // fall back to the cached shell only when the network is unreachable.
   event.respondWith(
     fetch(request)
-      .then((response) => {
+      .then(async (response) => {
+        if (!response.ok) return (await caches.match(request, { cacheName: CACHE_NAME })) || response;
         const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
+        // Cache only successful same-origin shell responses.
+        await caches.open(CACHE_NAME).then((cache) => cache.put(request, copy)).catch(() => {});
         return response;
       })
-      .catch(() => caches.match(request))
+      .catch(() => caches.match(request, { cacheName: CACHE_NAME }))
   );
 });
 

@@ -2,22 +2,13 @@ import { randomUUID } from 'node:crypto';
 import webpush from 'web-push';
 import PollenLogic from '../../pollen-logic.js';
 import { fetchTodayPollens, locationSignature } from '../lib/pollen-helpers.mjs';
+import { recordHistory } from '../lib/history-store.mjs';
 import { storeFor, sanitizeSubscription, sanitizeLocation, ownsSubscription, json } from '../lib/api.mjs';
 
 const { overallLevel, diffTodayPollens, formatChangeNotification, normalizeAllergenKeys, isFreshPollenEntry, pollenCoverage } = PollenLogic;
-const HISTORY_DAYS_KEPT = 14;
 const MAX_ATTEMPTS = 3;
 const LEASE_MS = 90_000; // longer than Netlify's scheduled-function execution limit
 const RUN_BUDGET_MS = 22_000;
-
-async function recordHistory(store, sig, dateStr, pollens) {
-  const history = (await store.get(sig, { type: 'json' })) ?? [];
-  const entry = { date: dateStr, overall: overallLevel(pollens), pollens, coverage: pollenCoverage(pollens) };
-  const idx = history.findIndex((h) => h.date === dateStr);
-  if (idx >= 0) history[idx] = entry; else history.push(entry);
-  history.sort((a, b) => a.date.localeCompare(b.date));
-  await store.setJSON(sig, history.slice(-HISTORY_DAYS_KEPT));
-}
 
 // CAS lease protects history/snapshot writes from overlapping scheduler runs.
 // The expiry recovers from a killed invocation; CAS release cannot unlock a
@@ -150,12 +141,15 @@ export default async (_req, context) => {
       cursor = sig;
       const { location, locationName, subs } = byLocation.get(sig);
       try {
-        const { dateStr, pollens, sourceStates } = await fetchTodayPollens(location);
+        const sample = await fetchTodayPollens(location);
+        const { dateStr, pollens, sourceStates } = sample;
         for (const [source, status] of Object.entries(sourceStates)) {
           const key = source + ':' + status;
           sourceHealth[key] = (sourceHealth[key] ?? 0) + 1;
         }
-        await recordHistory(historyStore, sig, dateStr, pollens);
+        // History failures must not block a valid push delivery.
+        try { await recordHistory(historyStore, sig, sample); }
+        catch { console.error('pollen history write failed'); }
         const snapshot = await snapStore.get(sig, { type: 'json' });
         if (!snapshot || snapshot.dateStr !== dateStr) {
           await snapStore.setJSON(sig, { dateStr, pollens, notifiedKeys: [] });
