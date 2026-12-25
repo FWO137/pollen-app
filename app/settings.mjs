@@ -1,6 +1,6 @@
 import { POLLEN } from './logic.mjs';
 import { state, isMine } from './state.mjs';
-import { renderHero } from './ui/forecast.mjs';
+import { renderHero, renderDayTabs } from './ui/forecast.mjs';
 import { renderTrendView } from './ui/trend.mjs';
 import { syncPushSubscription } from './push.mjs';
 
@@ -79,6 +79,7 @@ function applyAllergenFilter() {
     el.classList.toggle('not-mine', !isMine(el.dataset.pollen));
   });
   const dayData = state.data?.[state.selectedDay];
+  renderDayTabs();
   if (dayData && document.querySelector('#content .pollen-list')) renderHero(dayData);
 }
 

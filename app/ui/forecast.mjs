@@ -28,8 +28,7 @@ export function renderHero(dayData) {
   setGlow(overall ?? '');
 
   const summaryLabel = overall ? SUMMARY_DE[overall] : 'Keine Daten';
-  const words = summaryLabel.split(' ');
-  const heroHtml = words.slice(0, -1).join(' ') + '<br>' + words[words.length - 1];
+  const levelIndex = LEVELS.indexOf(overall);
   const dominantLabel = dominant && domIdx > 0
     ? `Hauptbelastung: <strong>${dominant.name}</strong>`
     : coverage.available ? 'Keine aktiven Pollen in verfügbaren Werten' : 'Belastung nicht beurteilbar';
@@ -49,15 +48,17 @@ export function renderHero(dayData) {
   const summaryEl = document.getElementById('summary');
   summaryEl.style.display = 'block';
   summaryEl.innerHTML = `
-    <div class="hero">
-      <div class="hero-eyebrow">Pollenbelastung${state.allergens ? ' · Meine Allergene' : ''}</div>
-      <div class="hero-level l-${overall ?? 'unknown'}">${heroHtml}</div>
-      <div class="hero-meta">
-        <span>${fmtDate(dayData.date)}</span>
-        <span class="hero-sep"></span>
-        <span>${dominantLabel}</span>
+    <div class="hero l-${overall ?? 'unknown'}">
+      <div class="hero-top"><div class="hero-eyebrow">Pollenbelastung${state.allergens ? ' · Meine Allergene' : ''}</div>
+        <span class="hero-date">${fmtDate(dayData.date)}</span></div>
+      <h1 class="hero-level l-${overall ?? 'unknown'}">${summaryLabel}</h1>
+      <div class="hero-meta"><span>${dominantLabel}</span></div>
+      <div class="hero-meter" aria-hidden="true">${LEVELS.map((level, i) => '<span class="l-' + level + (levelIndex >= i ? ' filled' : '') + '"></span>').join('')}</div>
+      <div class="hero-scale" aria-hidden="true"><span>Kaum</span><span>Sehr hoch</span></div>
+      <div class="hero-bottom">
+        <div class="quality-coverage">${coverage.available} von ${coverage.total} Pollenarten mit aktuellen Werten${state.cachedView ? ' · Zwischenspeicher' : ''}</div>
+        <button class="hero-refresh" type="button" id="refreshDataBtn">Aktualisieren</button>
       </div>
-      <div class="quality-coverage">${coverage.available} von ${coverage.total} Pollenarten mit aktuellen Werten</div>
       ${rainHtml}
     </div>`;
 
@@ -69,11 +70,12 @@ export function renderHero(dayData) {
 export function render() {
   if (!state.data?.length) return showError('Keine Daten verfügbar');
   const previousDate = state.data[0]?.date;
+  const previousLevels = state.data.map(d => daySummary(d).overall).join(',');
   state.data = sanitizeCachedForecast(state.data);
   if (previousDate !== state.data[0]?.date || state.selectedDay >= state.data.length) {
     state.selectedDay = 0;
     renderDayTabs();
-  }
+  } else if (previousLevels !== state.data.map(d => daySummary(d).overall).join(',')) renderDayTabs();
   const dayData = state.data[state.selectedDay];
   if (!dayData) return showError('Prognosedaten nicht verfügbar');
 
@@ -82,6 +84,7 @@ export function render() {
     dwd: 'DWD',
     om: 'Open-Meteo',
   };
+  const LEVEL_SHORT = { none: 'Kaum', low: 'Gering', medium: 'Mittel', high: 'Hoch', 'very-high': 'Sehr hoch' };
   const SOURCE_SHORT = { lgl: 'ePIN · Messung', dwd: 'DWD · Prognose', om: 'OM · Modell' };
   const usedSources = new Map();
   for (const p of POLLEN) {
@@ -126,6 +129,7 @@ export function render() {
   const lh = document.createElement('div');
   lh.className = 'list-head';
   lh.textContent = 'Pollenarten';
+  wrap.className = 'pollen-card';
   wrap.appendChild(lh);
 
   const list = document.createElement('div');
@@ -140,9 +144,9 @@ export function render() {
     row.style.setProperty('--pct', `${disp.pct ?? 0}%`);
     const valueHtml = `${disp.value}<span class="u">${disp.unit}</span>`;
     row.innerHTML = `
-      <div class="p-name"><span class="p-icon" aria-hidden="true">${p.icon}</span>${p.name}<span class="p-source">${SOURCE_SHORT[entry.source]}</span></div>
+      <div class="p-name"><span class="p-icon" aria-hidden="true">${p.icon}</span><span class="p-copy"><span class="p-title">${p.name}</span><span class="p-source">${SOURCE_SHORT[entry.source]}</span></span></div>
       <div class="p-track"><div class="p-fill"></div></div>
-      <div class="p-val">${valueHtml}</div>`;
+      <div class="p-val"><span class="p-category">${LEVEL_SHORT[entry.level]}</span>${valueHtml}</div>`;
     const sourceDetail = row.querySelector('.p-source');
     if (entry.source === 'lgl') {
       sourceDetail.textContent += ' · ' + new Date(entry.timestamp).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
@@ -156,7 +160,7 @@ export function render() {
     row.setAttribute('role', 'button');
     row.tabIndex = 0;
     row.setAttribute('aria-pressed', String(isSelected));
-    row.setAttribute('aria-label', `${p.name}-Verlauf ${isSelected ? 'ausblenden' : 'anzeigen'}`);
+    row.setAttribute('aria-label', `${p.name}: ${LEVEL_SHORT[entry.level]}, ${disp.value} ${disp.unit}, ${sourceDetail.textContent}. Verlauf ${isSelected ? 'ausblenden' : 'anzeigen'}`);
     list.appendChild(row);
   }
 
@@ -309,6 +313,7 @@ export function renderDayTabs() {
   const nav = document.getElementById('dayTabs');
   if (!nav) return;
   const days = state.data ?? [];
+  const previousScroll = nav.scrollLeft;
   const count = Math.max(days.length, 3); // at least 3 while loading / on first paint
   const frag = document.createDocumentFragment();
   for (let i = 0; i < count; i++) {
@@ -329,10 +334,15 @@ export function renderDayTabs() {
     btn.dataset.day = String(i);
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', String(i === state.selectedDay));
-    btn.innerHTML = `${label}<span class="tab-date">${d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })}</span>`;
+    const level = days[i] ? daySummary(days[i]).overall : null;
+    const short = { none: 'Kaum', low: 'Gering', medium: 'Mittel', high: 'Hoch', 'very-high': 'Sehr hoch' }[level] ?? '–';
+    btn.innerHTML = `${label}<span class="tab-date">${d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })}</span><span class="tab-level l-${level ?? 'unknown'}">${short}</span>`;
+    btn.setAttribute('aria-label', label + ', ' + d.toLocaleDateString('de-DE') + ', ' + (SUMMARY_DE[level] ?? 'Keine Daten'));
+    btn.disabled = !days[i];
     frag.appendChild(btn);
   }
   nav.replaceChildren(frag);
+  nav.scrollLeft = previousScroll;
 }
 
 export function syncTabs() {

@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#F3F4F1" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#090B09" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F4F5EF" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131C16" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
@@ -36,33 +36,37 @@
   <div class="app">
 
     <header class="header" id="appHeader">
-      <button class="location-btn" id="geoBtn" aria-label="Standort aktualisieren">
-        <span class="loc-pulse"></span>
-        <span id="locationName">Standort ermitteln …</span>
-      </button>
+      <div class="topbar">
+        <div class="brand"><img src="/icons/favicon-32.png" alt="" width="34" height="34"><span>Pollenflug</span></div>
+        <div class="location-actions">
+          <button class="location-btn" id="geoBtn" aria-label="Standort aktualisieren">
+            <span class="loc-pulse"></span><span id="locationName">Standort ermitteln …</span>
+          </button>
+          <button class="place-btn" id="chooseLocationBtn" type="button" aria-label="Ort wählen">Ort wählen</button>
+        </div>
+      </div>
       <nav class="day-tabs" id="dayTabs" aria-label="Tagauswahl" role="tablist"></nav>
     </header>
 
-    <!-- Hero (populated by render()) -->
-    <div id="summary" style="display:none;"></div>
+    <main>
+      <section id="summary" aria-label="Tagesübersicht" style="display:none;"></section>
+      <div class="dashboard-grid">
+        <section id="content" aria-label="Pollenarten"></section>
+        <aside class="dashboard-side" aria-label="Tagebuch und Verlauf">
+          <section id="symptomSection" style="display:none;"></section>
+          <section id="trendSection"></section>
+        </aside>
+      </div>
+    </main>
 
-    <!-- Symptom diary entry point (populated by renderSymptomSection()).
-         Kept out of #summary on purpose: render() rebuilds that on every
-         day-tab click, which would wipe a half-typed note. Local-only —
-         entries never leave the device. -->
-    <div id="symptomSection" style="display:none;"></div>
-
-    <!-- Pollen list (populated by render()) -->
-    <div id="content"></div>
-
-    <!-- Calendar-day pollen history and device-local symptom comparison. -->
-    <div id="trendSection"></div>
+    <dialog id="locationDialog" aria-labelledby="locationDialogTitle">
+      <div class="dialog-head"><h2 id="locationDialogTitle">Ort wählen</h2><button id="closeLocationDialog" type="button" class="place-btn">Schließen</button></div>
+      <div id="locationChoices"></div>
+    </dialog>
 
     <footer class="footer">
-      <a href="https://www.dwd.de" target="_blank" rel="noopener">DWD</a> ·
-      <a href="https://epin.lgl.bayern.de" target="_blank" rel="noopener">LGL Bayern ePIN</a> ·
-      <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a><br>
-      Kein Ersatz für ärztlichen Rat<br>
+      <h2 class="footer-title">Einstellungen</h2>
+      <div class="settings-grid">
       <button class="theme-toggle" id="themeToggle" type="button">Darstellung: <span id="themeToggleLabel">Automatisch</span></button>
       <details class="allergen-settings" id="allergenSettings">
         <summary class="theme-toggle">Meine Allergene: <span id="allergenSummary">Alle</span></summary>
@@ -70,6 +74,16 @@
         <span class="notify-hint">Nicht ausgewählte Pollen werden ausgegraut; die Gesamtbelastung zählt nur deine Auswahl.</span>
       </details>
       <span id="notifySection"></span>
+      <details class="health-settings" id="healthSettings">
+        <summary class="theme-toggle">Betriebsstatus</summary>
+        <p id="healthResult" role="status">Prüft die geplanten Daten- und Push-Aufgaben, nicht die Zustellung an dein Gerät.</p>
+        <button class="share-btn" id="healthCheckBtn" type="button">Status prüfen</button>
+      </details>
+      </div>
+      <div class="credits"><a href="https://www.dwd.de" target="_blank" rel="noopener">DWD</a> ·
+      <a href="https://epin.lgl.bayern.de" target="_blank" rel="noopener">LGL Bayern ePIN</a> ·
+      <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>
+      <p>Kein Ersatz für ärztlichen Rat</p></div>
     </footer>
 
   </div>

@@ -64,6 +64,7 @@ function showLocationPicker(permissionDenied, debugInfo) {
     if (e.target.closest('#retryGeoBtn')) { requestGeo(); return; }
     const pill = e.target.closest('.picker-pill');
     if (!pill) return;
+    geoSeq++; realNameSeq++;
     state.locationKey    = pill.dataset.key;
     state.locationSource = 'manual';
     state.customCoords   = null;
@@ -92,6 +93,7 @@ function locationLabel(key, distanceKm) {
 // older lookup is still in flight, the older one must not win the race
 // and overwrite the newer fix's name.
 let realNameSeq = 0;
+let geoSeq = 0;
 
 // Shown when a refresh can't get a fix but a forecast is already on screen.
 // Replacing that forecast with the full city picker made a failed GPS
@@ -117,7 +119,46 @@ function showKeptViewGeoFailure(permissionDenied) {
   document.getElementById('content').prepend(banner);
 }
 
+export function initLocationDialog() {
+  const dialog = document.getElementById('locationDialog');
+  const choices = document.getElementById('locationChoices');
+  const groups = [['Bayern & Baden-Württemberg', 'DE'], ['Österreich', 'AT']];
+  for (const [label, country] of groups) {
+    const group = document.createElement('div');
+    group.className = 'picker-section';
+    const title = document.createElement('h3');
+    title.className = 'picker-section-label';
+    title.textContent = label;
+    const pills = document.createElement('div');
+    pills.className = 'picker-pills';
+    for (const [key, loc] of Object.entries(LOCATIONS).filter(([,loc]) => loc.country === country)) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'choice-pill';
+      button.textContent = loc.name;
+      button.addEventListener('click', () => {
+        geoSeq++; realNameSeq++;
+        document.getElementById('geoBtn').classList.remove('loading');
+        state.locationKey = key;
+        state.locationSource = 'manual';
+        state.customCoords = null;
+        state.snapDistanceKm = null;
+        document.getElementById('locationName').textContent = loc.name;
+        dialog.close();
+        loadData();
+        syncPushSubscription();
+      });
+      pills.appendChild(button);
+    }
+    group.append(title, pills);
+    choices.appendChild(group);
+  }
+  document.getElementById('chooseLocationBtn').addEventListener('click', () => dialog.showModal());
+  document.getElementById('closeLocationDialog').addEventListener('click', () => dialog.close());
+}
+
 export function requestGeo({ background = false } = {}) {
+  const requestId = ++geoSeq;
   const btn    = document.getElementById('geoBtn');
   const nameEl = document.getElementById('locationName');
   const keepView = !!state.data;
@@ -136,6 +177,7 @@ export function requestGeo({ background = false } = {}) {
   }
 
   const onSuccess = ({ coords }) => {
+    if (requestId !== geoSeq) return;
     btn.classList.remove('loading');
     const { key: nearest, distanceKm } = nearestLocation(coords.latitude, coords.longitude);
     state.locationSource = 'gps';
@@ -161,6 +203,7 @@ export function requestGeo({ background = false } = {}) {
   const ERR_NAMES = { 1: 'PERMISSION_DENIED', 2: 'POSITION_UNAVAILABLE', 3: 'TIMEOUT' };
 
   const onFinalError = (err) => {
+    if (requestId !== geoSeq) return;
     btn.classList.remove('loading');
     if (background && state.data) {
       console.warn('Background geolocation refresh failed, keeping cached view', err.code, err.message);
@@ -181,6 +224,7 @@ export function requestGeo({ background = false } = {}) {
   navigator.geolocation.getCurrentPosition(
     onSuccess,
     (err) => {
+      if (requestId !== geoSeq) return;
       // iOS frequently times out or reports POSITION_UNAVAILABLE on the
       // first high-accuracy fix (cold GPS start, indoors, weak signal).
       // Retry once with relaxed accuracy and a longer timeout before

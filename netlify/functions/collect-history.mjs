@@ -2,6 +2,7 @@ import PollenLogic from '../../pollen-logic.js';
 import { fetchTodayPollens, locationSignature } from '../lib/pollen-helpers.mjs';
 import { recordHistory } from '../lib/history-store.mjs';
 import { storeFor, json } from '../lib/api.mjs';
+import { beginOps, finishOps, countSources, sourceOutage } from '../lib/ops.mjs';
 
 // No user location registry and no push credentials. Collect only the 17
 // fixed reference cities already in the app. Partition deterministically
@@ -15,17 +16,32 @@ export function citiesForRun(reference = new Date()) {
 
 export default async (_req, context) => {
   if (context?.deploy?.context && context.deploy.context !== 'production') return json({ status: 'preview-skipped' });
-  const cities = citiesForRun();
-  const store = storeFor('pollen-history', context);
-  const rawSources = new Map();
-  const outcomes = await Promise.allSettled(cities.map(async location => {
-    const sample = await fetchTodayPollens(location, { rawSources });
-    return recordHistory(store, locationSignature(location), sample);
-  }));
-  const saved = outcomes.filter(r => r.status === 'fulfilled' && r.value).length;
-  // No subscriber information, coordinates or secrets in the logs.
-  console.info('reference history run', { scheduled: cities.length, saved, failed: cities.length - saved });
-  return json({ scheduled: cities.length, saved, failed: cities.length - saved });
+  const run = await beginOps(context, 'collect-history');
+  const metrics = { scheduled: 0, saved: 0, failed: 0, noCurrentData: 0 };
+  const sources = {};
+  let status = 'failed';
+  try {
+    const cities = citiesForRun();
+    metrics.scheduled = cities.length;
+    const store = storeFor('pollen-history', context);
+    const rawSources = new Map();
+    await Promise.all(cities.map(async location => {
+      try {
+        const sample = await fetchTodayPollens(location, { rawSources });
+        countSources(sources, sample.sourceStates);
+        if (await recordHistory(store, locationSignature(location), sample)) metrics.saved++;
+        else metrics.failed++;
+      } catch (err) {
+        countSources(sources, err?.sourceStates);
+        if (err?.code === 'NO_CURRENT_DATA' && !Object.values(err.sourceStates).includes('unavailable')) metrics.noCurrentData++;
+        else metrics.failed++;
+      }
+    }));
+    status = metrics.failed === cities.length ? 'failed' : metrics.failed || sourceOutage(sources) ? 'degraded' : 'healthy';
+    return json({ scheduled: cities.length, saved: metrics.saved, failed: cities.length - metrics.saved });
+  } finally {
+    await finishOps(context, 'collect-history', run, status, metrics, sources);
+  }
 };
 
 export const config = { schedule: '15 */2 * * *' };

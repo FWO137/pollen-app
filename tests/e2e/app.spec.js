@@ -756,12 +756,12 @@ test.describe('data quality and source transparency', () => {
       hourly: { time: [posix('2026-08-18T06:00:00Z')], grass_pollen: [45] },
     } }));
     await page.goto('/');
-    await expect(page.locator('.hero-level')).toHaveText('KeineDaten');
+    await expect(page.locator('.hero-level')).toHaveText('Keine Daten');
     await expect(page.locator('.p-row')).toHaveCount(0);
     await page.locator('.day-tab').nth(1).click();
     await expect(page.locator('.p-row[data-pollen="grass"] .p-val')).toContainText('45');
     await page.locator('.day-tab').nth(2).click();
-    await expect(page.locator('.hero-level')).toHaveText('KeineDaten');
+    await expect(page.locator('.hero-level')).toHaveText('Keine Daten');
     await expect(page.locator('.quality-coverage')).toHaveText('0 von 10 Pollenarten mit aktuellen Werten');
   });
 
@@ -787,7 +787,7 @@ test.describe('data quality and source transparency', () => {
     await expect(page.locator('.p-row[data-pollen="birch"]')).toBeVisible();
     await page.clock.setFixedTime(new Date('2026-08-19T01:00:00Z'));
     await page.reload();
-    await expect(page.locator('.hero-level')).toHaveText('KeineDaten');
+    await expect(page.locator('.hero-level')).toHaveText('Keine Daten');
     await expect(page.locator('.p-row')).toHaveCount(0);
     await expect(page.locator('.stand-line')).toContainText('Abgelaufene Werte werden ausgeblendet');
   });
@@ -811,4 +811,35 @@ test.describe('data quality and source transparency', () => {
     const cachedLocation = await page.evaluate(() => JSON.parse(localStorage.getItem('pollenCacheV1')).locationKey);
     expect(cachedLocation).toBe('munich');
   });
+});
+
+test('Phase 4: compact dashboard fits narrow phones, offers manual location and health on demand', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await stubMunichGeolocation(page);
+  await page.route('**/dwd-api', route => route.abort());
+  await page.route('**/lgl-api', route => route.abort());
+  await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: OM_FIXTURE }));
+  let healthRequests = 0;
+  await page.route('**/.netlify/functions/health', route => {
+    healthRequests++;
+    return route.fulfill({ status: 503, json: { version: 1, status: 'attention',
+      jobs: { 'check-pollen': { status: 'stale' }, 'collect-history': { status: 'healthy' } },
+      sources: { om: 'available', dwd: 'mixed', lgl: 'not-checked' } } });
+  });
+  await page.goto('/');
+  await expect(page.locator('.hero-level')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await expect(page.locator('.tab-level').first()).not.toHaveText('–');
+  await page.locator('#chooseLocationBtn').click();
+  await expect(page.locator('#locationDialog')).toBeVisible();
+  await page.locator('#locationDialog').getByRole('button', { name: 'Wien', exact: true }).click();
+  await expect(page.locator('#locationName')).toHaveText('Wien');
+  await expect(page.locator('.hero-level')).toBeVisible();
+  expect(healthRequests).toBe(0);
+  await page.locator('#healthSettings summary').click();
+  await page.locator('#healthCheckBtn').click();
+  await expect(page.locator('#healthResult')).toContainText('Letzter Lauf überfällig');
+  expect(healthRequests).toBe(1);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
 });
