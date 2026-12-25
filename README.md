@@ -10,8 +10,8 @@ Static PWA for southern Germany and Austria, with Netlify Functions and Web Push
 - `npm audit --omit=dev --audit-level=high`: production dependency audit
 
 CI runs on pull requests and pushes to main, with read-only repository access.
-Use the CI test and audit jobs as required status checks in GitHub once the
-workflow is registered. Branch protection is a repository setting, not a workflow.
+The repository ruleset **Protect main** requires a pull request into `main`
+and a passing `test` and `audit` check. Admins are not exempt.
 
 ## Push API and deployment
 
@@ -51,16 +51,21 @@ at high subscriber counts use a durable queue and per-device delivery ledger
 rather than the current location-level pending snapshot. Watch Netlify
 function logs for failed locations and incomplete runs.
 
-## Before merging phase 1
+## Hosting
 
-1. Confirm CI test/audit pass.
-2. On a Netlify deploy preview, verify rejection of invalid input and rate limits,
-   and subscribe/unsubscribe a test PWA; confirm production Blobs are unchanged.
-3. On a real installed iOS/Android PWA, verify confirmation push, location/filter
-   changes, offline disable, and re-enable. Real provider delivery isn't covered
-   by the mocked automated tests.
-4. After rollout, monitor scheduled-function logs for timeouts, 429/5xx and
-   expired subscriptions. No database or VAPID migration is required.
+The only supported site is <https://pollen-check.netlify.app>.
+Shell assets use site-root paths, and the DWD/ePIN proxies, push, history and
+health endpoints are Netlify Functions. The GitHub Pages setting cannot be
+changed from the repository contents, so the published project site remains.
+`index.html` sends `*.github.io` visitors to the Netlify site before the app
+boots. Netlify's content-security policy blocks that inline script, so the
+production host is unchanged.
+
+Phase 1 (validated push API, delivery checkpoints and CI) is already on `main`.
+Ongoing checks are the hourly production health workflow and the Netlify
+function logs. A healthy heartbeat does not prove that a device received a
+push, and it stays healthy when nobody is subscribed. Real device delivery is
+not covered by the mocked tests.
 
 ## Phase 2 — source freshness and data quality
 

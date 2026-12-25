@@ -98,6 +98,8 @@ test('sw.js install precaches every frontend module, CSS file and local hero ima
   assert.ok(precached.includes('/index.html'));
   assert.ok(precached.includes('/assets/pollen-hero.webp'));
   assert.ok(fs.existsSync(path.join(root, 'assets', 'pollen-hero.webp')));
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
+  for (const icon of manifest.icons) assert.ok(precached.includes(icon.src), 'missing manifest icon ' + icon.src);
   assert.equal(precached.some(p => p.includes('/.netlify/functions/')), false, 'API responses must not be cached');
 });
 
