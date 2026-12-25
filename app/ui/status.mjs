@@ -12,6 +12,7 @@ export function announce(text) {
 export function showLoading() {
   setGlow('');
   document.getElementById('summary').style.display = 'none';
+  document.getElementById('forecastBlock').hidden = true;
   document.getElementById('symptomSection').style.display = 'none';
   document.getElementById('content').innerHTML = `
     <div class="state-view">
@@ -24,6 +25,7 @@ export function showLoading() {
 export function showError(msg) {
   setGlow('');
   document.getElementById('summary').style.display = 'none';
+  document.getElementById('forecastBlock').hidden = true;
   document.getElementById('symptomSection').style.display = 'none';
   document.getElementById('content').innerHTML = `
     <div class="state-view">

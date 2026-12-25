@@ -84,7 +84,7 @@ test('sw.js push handler: no data at all still shows a default notification', as
   assert.equal(shownNotifications[0].title, 'Pollenflug');
 });
 
-test('sw.js install precaches every frontend module and CSS file', async () => {
+test('sw.js install precaches every frontend module, CSS file and local hero image', async () => {
   let precached = [];
   const { listeners } = loadSw({ caches: { open: async () => ({ addAll: async paths => { precached = [...paths]; } }) } });
   let wait;
@@ -96,6 +96,8 @@ test('sw.js install precaches every frontend module and CSS file', async () => {
   for (const file of files) assert.ok(precached.includes(file), 'missing shell module ' + file);
   assert.ok(precached.includes('/pollen-logic.js'));
   assert.ok(precached.includes('/index.html'));
+  assert.ok(precached.includes('/assets/pollen-hero.webp'));
+  assert.ok(fs.existsSync(path.join(root, 'assets', 'pollen-hero.webp')));
   assert.equal(precached.some(p => p.includes('/.netlify/functions/')), false, 'API responses must not be cached');
 });
 

@@ -118,6 +118,15 @@ export function renderTrendView() {
       d.setAttribute('aria-label', description);
       d.title = description;
 
+      const barTrack = document.createElement('span');
+      barTrack.className = 'trend-bar-track';
+      const dot = document.createElement('span');
+      dot.className = `trend-dot ${pollen.level ? 'l-' + pollen.level : 'unknown'}`;
+      dot.title = pollen.text;
+      dot.setAttribute('aria-hidden', 'true');
+      barTrack.appendChild(dot);
+      d.appendChild(barTrack);
+
       if (showSymptoms) {
         const mark = document.createElement('span');
         mark.className = `sym-dot ${symptom ? 's-' + symptom.severity : 'unknown'}`;
@@ -125,11 +134,6 @@ export function renderTrendView() {
         mark.setAttribute('aria-hidden', 'true');
         d.appendChild(mark);
       }
-      const dot = document.createElement('span');
-      dot.className = `trend-dot ${pollen.level ? 'l-' + pollen.level : 'unknown'}`;
-      dot.title = pollen.text;
-      dot.setAttribute('aria-hidden', 'true');
-      d.appendChild(dot);
 
       const dateEl = document.createElement('span');
       dateEl.className = 'trend-date' + (date === today ? ' today' : '');

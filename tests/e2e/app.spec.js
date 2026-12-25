@@ -714,7 +714,7 @@ test.describe('data quality and source transparency', () => {
     await expect(row.locator('.p-val')).toContainText('45');
     await expect(row.locator('.p-source')).toContainText('OM · Modell');
     await expect(row.locator('.p-source')).toContainText('Teilwerte');
-    await expect(page.locator('.quality-coverage')).toHaveText('2 von 10 Pollenarten mit aktuellen Werten');
+    await expect(page.locator('.quality-coverage')).toHaveText('2/10 Pollenarten mit aktuellen Werten');
     await expect(page.locator('.missing-pollen')).toContainText('Ambrosia');
     await expect(page.locator('.missing-pollen')).not.toContainText('Birke');
     await expect(page.locator('.no-pollen:not(.missing-pollen)')).toContainText('Birke');
@@ -762,7 +762,7 @@ test.describe('data quality and source transparency', () => {
     await expect(page.locator('.p-row[data-pollen="grass"] .p-val')).toContainText('45');
     await page.locator('.day-tab').nth(2).click();
     await expect(page.locator('.hero-level')).toHaveText('Keine Daten');
-    await expect(page.locator('.quality-coverage')).toHaveText('0 von 10 Pollenarten mit aktuellen Werten');
+    await expect(page.locator('.quality-coverage')).toHaveText('0/10 Pollenarten mit aktuellen Werten');
   });
 
   test('offline cache is labelled, expired measurement and expired forecast are hidden', async ({ page }) => {
@@ -829,7 +829,7 @@ test('Phase 4: compact dashboard fits narrow phones, offers manual location and 
   await page.goto('/');
   await expect(page.locator('.hero-level')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
-  await expect(page.locator('.tab-level').first()).not.toHaveText('–');
+  await expect(page.locator('.tab-level').first()).not.toHaveText('Keine Daten');
   await page.locator('#chooseLocationBtn').click();
   await expect(page.locator('#locationDialog')).toBeVisible();
   await page.locator('#locationDialog').getByRole('button', { name: 'Wien', exact: true }).click();
@@ -842,4 +842,35 @@ test('Phase 4: compact dashboard fits narrow phones, offers manual location and 
   expect(healthRequests).toBe(1);
   await page.setViewportSize({ width: 1280, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(1280);
+});
+
+test('Verdant: mobile navigation preserves diary draft and opens source and allergen settings', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await stubMunichGeolocation(page);
+  await page.route('**/dwd-api', route => route.abort());
+  await page.route('**/lgl-api', route => route.abort());
+  await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: OM_FIXTURE }));
+  await page.goto('/');
+  await expect(page.locator('.hero-level')).toBeVisible();
+  expect((await page.request.get('/assets/pollen-hero.webp')).ok()).toBe(true);
+  await expect(page.locator('.data-notice').first()).toBeVisible();
+  await expect(page.locator('.source-details')).not.toHaveAttribute('open', '');
+  await page.locator('.source-details summary').click();
+  await expect(page.locator('.source-details')).toHaveAttribute('open', '');
+  const diary = page.locator('#sectionNav a[href="#dashboardSide"]');
+  await diary.click();
+  await expect(diary).toHaveAttribute('aria-current', 'location');
+  await expect(page.locator('.sym-note')).toBeInViewport();
+  await page.locator('.sym-note').fill('Heute unterwegs.');
+  await page.locator('#sectionNav a[href="#appHeader"]').click();
+  await diary.click();
+  await expect(page.locator('.sym-note')).toHaveValue('Heute unterwegs.');
+  await page.locator('.filter-link').click();
+  await expect(page.locator('#allergenSettings')).toHaveAttribute('open', '');
+  await page.locator('#sectionNav a[href="#settings"]').click();
+  await page.locator('#themeToggle').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await page.locator('#themeToggle').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });

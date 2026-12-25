@@ -15,6 +15,10 @@ function applyTheme(theme) {
   } else {
     document.documentElement.removeAttribute('data-theme');
   }
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+    if (theme === 'light' || theme === 'dark') meta.content = theme === 'light' ? '#F7F6F0' : '#101C1B';
+    else meta.content = meta.getAttribute('media')?.includes('dark') ? '#101C1B' : '#F7F6F0';
+  }
   const label = document.getElementById('themeToggleLabel');
   if (label) label.textContent = THEME_LABELS[theme] ?? THEME_LABELS.system;
 }
@@ -90,7 +94,7 @@ export function initAllergens() {
   for (const p of POLLEN) {
     const label = document.createElement('label');
     label.className = 'allergen-opt';
-    label.innerHTML = `<input type="checkbox" value="${p.key}"><span><span class="p-icon" aria-hidden="true">${p.icon}</span>${p.name}</span>`;
+    label.innerHTML = `<input type="checkbox" value="${p.key}"><span>${p.name}</span>`;
     list.appendChild(label);
   }
   syncAllergenUI();

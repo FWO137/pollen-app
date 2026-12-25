@@ -47,17 +47,20 @@ export function renderHero(dayData) {
 
   const summaryEl = document.getElementById('summary');
   summaryEl.style.display = 'block';
+  document.getElementById('forecastBlock').hidden = false;
   summaryEl.innerHTML = `
     <div class="hero l-${overall ?? 'unknown'}">
       <div class="hero-top"><div class="hero-eyebrow">Pollenbelastung${state.allergens ? ' · Meine Allergene' : ''}</div>
-        <span class="hero-date">${fmtDate(dayData.date)}</span></div>
-      <h1 class="hero-level l-${overall ?? 'unknown'}">${summaryLabel}</h1>
-      <div class="hero-meta"><span>${dominantLabel}</span></div>
-      <div class="hero-meter" aria-hidden="true">${LEVELS.map((level, i) => '<span class="l-' + level + (levelIndex >= i ? ' filled' : '') + '"></span>').join('')}</div>
+        <span class="hero-date">${dayData.date === todayStr ? 'Heute · ' : ''}${fmtDate(dayData.date)}</span></div>
+      <div class="hero-main">
+        <h1 class="hero-level l-${overall ?? 'unknown'}">${summaryLabel}</h1>
+        <div class="hero-meta"><span>${dominantLabel}</span></div>
+      </div>
+      <div class="hero-meter" aria-hidden="true">${LEVELS.map((level, i) => '<span class="l-' + level + (levelIndex === i ? ' current' : '') + (levelIndex > i ? ' filled' : '') + '"></span>').join('')}</div>
       <div class="hero-scale" aria-hidden="true"><span>Kaum</span><span>Sehr hoch</span></div>
       <div class="hero-bottom">
-        <div class="quality-coverage">${coverage.available} von ${coverage.total} Pollenarten mit aktuellen Werten${state.cachedView ? ' · Zwischenspeicher' : ''}</div>
-        <button class="hero-refresh" type="button" id="refreshDataBtn">Aktualisieren</button>
+        <div class="quality-coverage"><span class="coverage-value">${coverage.available}/${coverage.total}</span> <span>Pollenarten mit aktuellen Werten${state.cachedView ? '<br>Zwischengespeichert' : ''}</span></div>
+        <button class="hero-refresh" type="button" id="refreshDataBtn"><span class="refresh-symbol" aria-hidden="true">↻</span>Aktualisieren</button>
       </div>
       ${rainHtml}
     </div>`;
@@ -127,8 +130,8 @@ export function render() {
   const wrap = document.createElement('div');
 
   const lh = document.createElement('div');
-  lh.className = 'list-head';
-  lh.textContent = 'Pollenarten';
+  lh.className = 'section-heading';
+  lh.innerHTML = '<h2 class="list-head">Pollenarten</h2><a class="filter-link" href="#allergenSettings">Meine Allergene <span aria-hidden="true">›</span></a>';
   wrap.className = 'pollen-card';
   wrap.appendChild(lh);
 
@@ -144,9 +147,9 @@ export function render() {
     row.style.setProperty('--pct', `${disp.pct ?? 0}%`);
     const valueHtml = `${disp.value}<span class="u">${disp.unit}</span>`;
     row.innerHTML = `
-      <div class="p-name"><span class="p-icon" aria-hidden="true">${p.icon}</span><span class="p-copy"><span class="p-title">${p.name}</span><span class="p-source">${SOURCE_SHORT[entry.source]}</span></span></div>
+      <div class="p-name"><span class="p-indicator" aria-hidden="true"></span><span class="p-copy"><span class="p-title">${p.name}</span><span class="p-source">${SOURCE_SHORT[entry.source]}</span></span></div>
       <div class="p-track"><div class="p-fill"></div></div>
-      <div class="p-val"><span class="p-category">${LEVEL_SHORT[entry.level]}</span>${valueHtml}</div>`;
+      <div class="p-val"><span class="p-category">${LEVEL_SHORT[entry.level]}</span><span class="p-measurement">${valueHtml}</span></div>`;
     const sourceDetail = row.querySelector('.p-source');
     if (entry.source === 'lgl') {
       sourceDetail.textContent += ' · ' + new Date(entry.timestamp).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
@@ -250,6 +253,18 @@ export function render() {
     note.textContent = 'Für diesen Tag liegen keine aktuellen Pollendaten vor.';
     sl.appendChild(note);
   }
+  // Keep the actual source warning/cache information visible. Expand only
+  // detailed provenance; remember disclosure state during background updates.
+  const sourceDetails = document.createElement('details');
+  sourceDetails.className = 'source-details';
+  sourceDetails.open = document.querySelector('#content .source-details')?.open ?? false;
+  const sourceSummary = document.createElement('summary');
+  sourceSummary.textContent = 'Datenquellen & Aktualität';
+  sourceDetails.appendChild(sourceSummary);
+  for (const paragraph of [...sl.children]) {
+    if (!paragraph.classList.contains('data-notice')) sourceDetails.appendChild(paragraph);
+  }
+  sl.appendChild(sourceDetails);
   wrap.appendChild(sl);
 
   const shareBtn = document.createElement('button');
@@ -263,7 +278,10 @@ export function render() {
     const { overall, dominant, domIdx } = daySummary(dayData);
     shareToday(dayData, overall, dominant, domIdx);
   });
-  wrap.appendChild(shareBtn);
+  const actions = document.createElement('div');
+  actions.className = 'pollen-actions';
+  actions.appendChild(shareBtn);
+  wrap.appendChild(actions);
 
   document.getElementById('content').replaceChildren(wrap);
 }
@@ -314,6 +332,8 @@ export function renderDayTabs() {
   if (!nav) return;
   const days = state.data ?? [];
   const previousScroll = nav.scrollLeft;
+  const range = document.getElementById('forecastRange');
+  range.textContent = days.length ? days.length + (days.length === 1 ? ' Tag' : ' Tage') : 'Wird geladen';
   const count = Math.max(days.length, 3); // at least 3 while loading / on first paint
   const frag = document.createDocumentFragment();
   for (let i = 0; i < count; i++) {
@@ -325,7 +345,6 @@ export function renderDayTabs() {
     })();
     const label = i === 0 ? 'Heute'
       : i === 1 ? 'Morgen'
-      : i === 2 ? 'Üb.'
       : d.toLocaleDateString('de-DE', { weekday: 'short' }).replace(/\.$/, '');
 
     const btn = document.createElement('button');
@@ -335,8 +354,8 @@ export function renderDayTabs() {
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', String(i === state.selectedDay));
     const level = days[i] ? daySummary(days[i]).overall : null;
-    const short = { none: 'Kaum', low: 'Gering', medium: 'Mittel', high: 'Hoch', 'very-high': 'Sehr hoch' }[level] ?? '–';
-    btn.innerHTML = `${label}<span class="tab-date">${d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })}</span><span class="tab-level l-${level ?? 'unknown'}">${short}</span>`;
+    const short = { none: 'Kaum', low: 'Gering', medium: 'Mittel', high: 'Hoch', 'very-high': 'Sehr hoch' }[level] ?? 'Keine Daten';
+    btn.innerHTML = `<span class="tab-day">${label}</span><span class="tab-date">${d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })}</span><span class="tab-chart" aria-hidden="true"><span class="tab-bar l-${level ?? 'unknown'}"></span></span><span class="tab-level l-${level ?? 'unknown'}">${short}</span>`;
     btn.setAttribute('aria-label', label + ', ' + d.toLocaleDateString('de-DE') + ', ' + (SUMMARY_DE[level] ?? 'Keine Daten'));
     btn.disabled = !days[i];
     frag.appendChild(btn);

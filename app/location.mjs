@@ -11,6 +11,7 @@ import { announce, showLoading } from './ui/status.mjs';
 function showLocationPicker(permissionDenied, debugInfo) {
   document.getElementById('locationName').textContent = 'Standort wählen';
   document.getElementById('summary').style.display = 'none';
+  document.getElementById('forecastBlock').hidden = true;
   document.getElementById('symptomSection').style.display = 'none';
   document.getElementById('glowRing').className = 'glow-ring';
   document.getElementById('trendSection').replaceChildren();

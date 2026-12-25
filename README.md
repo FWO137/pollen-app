@@ -199,3 +199,20 @@ Allergene, Historie und Push-Abonnements bleiben kompatibel.
   fehlgeschlagenen Lauf müssen die [GitHub-Actions-Benachrichtigungen](https://docs.github.com/en/actions/monitoring-and-troubleshooting-workflows/monitoring-workflows/notifications-for-workflow-runs)
   des zuständigen Accounts aktiv sein. Die App verschickt keine zusätzlichen
   Alarm-E-Mails und erzeugt keine Test-Pushs an Abonnenten.
+
+### UI-Redesign „Verdant“
+
+Die neue Oberfläche nutzt eine eigens generierte botanische Fotografie als
+rein dekorativen Hintergrund, eine kompakte 7-Tage-Prognose auf Basis der
+vorhandenen Belastungskategorien, lesbare Messwerte und eine mobile
+Navigation zu Übersicht, Tagebuch und Einstellungen. Die Prognose- und
+Verlaufsbalken visualisieren Kategorien, **keinen** einheitlichen
+medizinischen Risikoindex. Quellenwarnungen bleiben sichtbar; die
+detaillierten Herkunftsangaben lassen sich ausklappen. Fehlende Werte
+bleiben ausdrücklich von einer bestätigten Null unterschieden.
+
+Art Direction: mit Canva erzeugte botanische Bildstudie; finales
+eigenständiges Bildmotiv lokal als optimiertes WebP (ImageGen). Das Bild
+wird zusammen mit dem App-Shell gecacht; keine zusätzliche Verbindung zu
+einem Design- oder Bilddienst erforderlich. App-Icon, API, Symptomdaten,
+Benachrichtigungen und Monitoring bleiben unverändert.

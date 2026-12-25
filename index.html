@@ -5,17 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#F4F5EF" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#131C16" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F7F6F0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101C1B" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png">
   <title>Pollenflug</title>
-  <meta name="description" content="Pollenflug-Vorhersage für Bayern, Baden-Württemberg und Österreich – Standort, Belastung und die nächsten 3 Tage auf einen Blick.">
+  <meta name="description" content="Pollenflug-Vorhersage für Bayern, Baden-Württemberg und Österreich – Standort, Belastung und die nächsten 7 Tage auf einen Blick.">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Pollenflug">
-  <meta property="og:description" content="Pollenflug-Vorhersage für Bayern, Baden-Württemberg und Österreich – Standort, Belastung und die nächsten 3 Tage auf einen Blick.">
+  <meta property="og:description" content="Pollenflug-Vorhersage für Bayern, Baden-Württemberg und Österreich – Standort, Belastung und die nächsten 7 Tage auf einen Blick.">
   <meta property="og:image" content="https://pollen-check.netlify.app/icons/og-image.png">
   <meta property="og:url" content="https://pollen-check.netlify.app/">
   <meta name="twitter:card" content="summary_large_image">
@@ -37,26 +37,34 @@
 
     <header class="header" id="appHeader">
       <div class="topbar">
-        <div class="brand"><img src="/icons/favicon-32.png" alt="" width="34" height="34"><span>Pollenflug</span></div>
+        <a class="brand" href="#appHeader" aria-label="Pollenflug – Übersicht"><span class="brand-mark" aria-hidden="true"></span><span>Pollenflug<span class="brand-point">.</span></span></a>
         <div class="location-actions">
-          <button class="location-btn" id="geoBtn" aria-label="Standort aktualisieren">
-            <span class="loc-pulse"></span><span id="locationName">Standort ermitteln …</span>
+          <button class="location-btn" id="geoBtn" aria-label="Standort aktualisieren" title="Standort aktualisieren">
+            <span class="location-symbol" aria-hidden="true"></span><span id="locationName">Standort ermitteln …</span>
           </button>
-          <button class="place-btn" id="chooseLocationBtn" type="button" aria-label="Ort wählen">Ort wählen</button>
+          <button class="place-btn" id="chooseLocationBtn" type="button" aria-label="Ort wählen">Ort wählen <span aria-hidden="true">⌄</span></button>
         </div>
       </div>
-      <nav class="day-tabs" id="dayTabs" aria-label="Tagauswahl" role="tablist"></nav>
+      <nav class="section-nav" id="sectionNav" aria-label="App-Bereiche">
+        <a href="#appHeader" aria-current="location"><span class="nav-icon nav-overview" aria-hidden="true"></span>Übersicht</a>
+        <a href="#dashboardSide"><span class="nav-icon nav-diary" aria-hidden="true"></span>Tagebuch</a>
+        <a href="#settings"><span class="nav-icon nav-settings" aria-hidden="true"></span>Einstellungen</a>
+      </nav>
     </header>
 
-    <main>
-      <section id="summary" aria-label="Tagesübersicht" style="display:none;"></section>
-      <div class="dashboard-grid">
+    <main class="dashboard-grid">
+      <div class="dashboard-primary">
+        <section id="summary" aria-label="Tagesübersicht" style="display:none;"></section>
+        <section id="forecastBlock" hidden class="forecast-card" aria-label="Tage auswählen">
+          <div class="section-heading"><h2>Prognose</h2><span id="forecastRange" class="section-meta"></span></div>
+          <div class="day-tabs" id="dayTabs" aria-label="Tagauswahl" role="tablist"></div>
+        </section>
         <section id="content" aria-label="Pollenarten"></section>
-        <aside class="dashboard-side" aria-label="Tagebuch und Verlauf">
-          <section id="symptomSection" style="display:none;"></section>
-          <section id="trendSection"></section>
-        </aside>
       </div>
+      <aside class="dashboard-side" id="dashboardSide" aria-label="Tagebuch und Verlauf">
+        <section id="symptomSection" style="display:none;"></section>
+        <section id="trendSection"></section>
+      </aside>
     </main>
 
     <dialog id="locationDialog" aria-labelledby="locationDialogTitle">
@@ -64,7 +72,7 @@
       <div id="locationChoices"></div>
     </dialog>
 
-    <footer class="footer">
+    <footer class="footer" id="settings">
       <h2 class="footer-title">Einstellungen</h2>
       <div class="settings-grid">
       <button class="theme-toggle" id="themeToggle" type="button">Darstellung: <span id="themeToggleLabel">Automatisch</span></button>
@@ -73,7 +81,7 @@
         <div class="allergen-list" id="allergenList" role="group" aria-label="Meine Allergene"></div>
         <span class="notify-hint">Nicht ausgewählte Pollen werden ausgegraut; die Gesamtbelastung zählt nur deine Auswahl.</span>
       </details>
-      <span id="notifySection"></span>
+      <div id="notifySection" class="notification-setting"></div>
       <details class="health-settings" id="healthSettings">
         <summary class="theme-toggle">Betriebsstatus</summary>
         <p id="healthResult" role="status">Prüft die geplanten Daten- und Push-Aufgaben, nicht die Zustellung an dein Gerät.</p>

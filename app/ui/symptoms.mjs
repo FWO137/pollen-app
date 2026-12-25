@@ -32,13 +32,16 @@ export function renderSymptomSection() {
       <span class="sym-summary-note"></span>
       <span class="sym-edit">Ändern</span>`;
     btn.querySelector('.sym-summary-note').textContent = entry.note;
-    card.appendChild(btn);
+    const title = document.createElement('h2');
+    title.className = 'symptom-title';
+    title.textContent = 'Dein Tagebuch';
+    card.append(title, btn);
     section.replaceChildren(card);
     return;
   }
 
   card.innerHTML = `
-    <div class="hero-eyebrow" id="symptomQuestion">Wie fühlst du dich heute?</div>
+    <h2 class="symptom-title" id="symptomQuestion">Wie fühlst du dich heute?</h2>
     <div class="sym-options" role="group" aria-labelledby="symptomQuestion">
       ${SYMPTOM_LEVELS.map(s => `
         <button type="button" class="sym-opt" data-severity="${s}" aria-pressed="${entry?.severity === s}">
@@ -46,7 +49,7 @@ export function renderSymptomSection() {
         </button>`).join('')}
     </div>
     <input type="text" class="sym-note" maxlength="${SYMPTOM_NOTE_MAX}"
-           placeholder="Notiz (optional), z. B. Augen jucken" aria-label="Notiz zu deinen Symptomen (optional)">
+           placeholder="Notiz (optional)" aria-label="Notiz zu deinen Symptomen (optional)">
     <div class="sym-foot">
       <span>Tippe auf eine Stufe zum Speichern. Bleibt nur auf diesem Gerät.</span>
     </div>`;
