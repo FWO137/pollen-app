@@ -195,6 +195,7 @@ test('check-pollen: second run with a changed value sends a push with the new va
   assert.equal(sentPushes.length, 1);
   assert.match(sentPushes[0].payload.body, /Gräser/);
   assert.match(sentPushes[0].payload.body, /45 K\/m³/);
+  assert.match(sentPushes[0].payload.body, /OM Modell/);
   console.log('Notification sent:', sentPushes[0].payload);
 });
 
@@ -640,4 +641,36 @@ test('scheduler: transient retries are bounded, unsafe legacy endpoint never sen
   await runWithFetch(pollenFetch(45));
   assert.equal(sentPushes.length, 0);
   assert.equal((await fakeGetStore('pollen-snapshots').get('47.00,15.00')).pending, undefined);
+});
+
+test('quality: backend chooses fresh model fallback instead of stale ePIN/DWD; source change does not cause a push', async () => {
+  stores.clear();
+  sentPushes.length = 0;
+  await fakeGetStore('push-subscriptions').setJSON('quality', {
+    subscription: subscription('quality'), location: { lat: 48.1351, lon: 11.582, country: 'DE', dwd: 121 },
+    locationName: 'München',
+  });
+  const reply = (grass, useDwd) => async (url) => {
+    const u = String(url);
+    if (u.includes('air-quality-api.open-meteo.com')) return { ok: true, json: async () => ({
+      hourly: { time: [berlinDate() + 'T12:00:00'], grass_pollen: [grass] },
+    }) };
+    if (u.includes('opendata.dwd.de')) return { ok: true, json: async () => ({
+      last_update: useDwd ? berlinDate() + ' 00:00' : '2000-01-01 11:00',
+      content: [{ partregion_id: 121, Pollen: { Graeser: { today: '3' } } }],
+    }) };
+    return { ok: true, json: async () => ({ measurements: [
+      { location: 'DEMUNC', polle: 'Poaceae', data: [{ value: 5000, to: 1 }] },
+    ] }) };
+  };
+  await runWithFetch(reply(5, false));
+  const historyStore = fakeGetStore('pollen-history');
+  const first = (await historyStore.get('48.14,11.58')).at(-1);
+  assert.equal(first.pollens.grass.source, 'om');
+  assert.equal(first.pollens.grass.kind, 'forecast');
+  assert.deepEqual(first.coverage, { available: 1, total: 10 });
+  await runWithFetch(reply(5, true));
+  const latest = (await historyStore.get('48.14,11.58')).at(-1);
+  assert.equal(latest.pollens.grass.source, 'dwd');
+  assert.equal(sentPushes.length, 0, 'a source switch is not an increase from the same source');
 });

@@ -1,9 +1,17 @@
 // @ts-check
 import { test, expect } from '@playwright/test';
 
+test.use({ timezoneId: 'Europe/Berlin' });
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-08-17T06:00:00Z'));
+  // Network fixtures should not depend on third-party lookups.
+  await page.route('**/nominatim.openstreetmap.org/**', route => route.abort());
+  await page.route('**/api.open-meteo.com/v1/forecast**', route => route.fulfill({ json: { daily: { time: [], precipitation_sum: [] } } }));
+});
+
 const OM_FIXTURE = {
   hourly: {
-    time: ['2026-08-09T00:00'],
+    time: ['2026-08-17T00:00'],
     alder_pollen: [50], birch_pollen: [5], grass_pollen: [120],
     mugwort_pollen: [1], ragweed_pollen: [1], olive_pollen: [0],
   },
@@ -71,8 +79,8 @@ test.describe('refresh race condition', () => {
   // response arrived last won, regardless of which request was actually
   // more recent/intended.
   test('the later-started request wins, even if its response arrives first', async ({ page }) => {
-    const SLOW_OM = { hourly: { time: ['2026-08-09T00:00'], alder_pollen: [0], birch_pollen: [0], grass_pollen: [9999], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
-    const FAST_OM = { hourly: { time: ['2026-08-09T00:00'], alder_pollen: [0], birch_pollen: [0], grass_pollen: [0], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
+    const SLOW_OM = { hourly: { time: ['2026-08-17T00:00'], alder_pollen: [0], birch_pollen: [0], grass_pollen: [9999], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
+    const FAST_OM = { hourly: { time: ['2026-08-17T00:00'], alder_pollen: [0], birch_pollen: [0], grass_pollen: [0], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
 
     await stubMunichGeolocation(page);
     await page.route('**/dwd-api', (route) => route.abort());
@@ -103,7 +111,7 @@ test.describe('refresh race condition', () => {
         locationSource: 'gps',
         customCoords: null,
         data: [0, 1, 2].map((i) => ({
-          date: `2026-08-0${9 + i}`,
+          date: `2026-08-${17 + i}`,
           pollens: Object.fromEntries(keys.map((k) => [k, null])),
         })),
         dataTimestamp: null,
@@ -635,7 +643,7 @@ test.describe('manual location and a failed GPS refresh', () => {
     // Open-Meteo would call this medium / 45. ePIN's own scale calls 180 high.
     // The row must follow ePIN for both, not mix them.
     const om = { hourly: { time: ['2026-08-17T00:00'], grass_pollen: [45], alder_pollen: [0], birch_pollen: [0], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
-    const lgl = { measurements: [{ location: 'DEMUNC', polle: 'Poaceae', data: [{ value: 180, to: 1700000000 }] }] };
+    const lgl = { measurements: [{ location: 'DEMUNC', polle: 'Poaceae', data: [{ value: 180, to: Date.parse('2026-08-17T05:00:00Z') / 1000 }] }] };
     await page.route('**/air-quality-api.open-meteo.com/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(om) }));
     await page.route('**/lgl-api', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(lgl) }));
     await page.route('**/dwd-api', (route) => route.abort());
@@ -648,5 +656,125 @@ test.describe('manual location and a failed GPS refresh', () => {
     await expect(grass).toHaveClass(/l-high/);
     await expect(grass.locator('.p-val')).toContainText('180');
     await expect(page.locator('.stand-line')).toContainText('LGL Bayern ePIN (München)');
+  });
+});
+
+test.describe('data quality and source transparency', () => {
+  const posix = (s) => Date.parse(s) / 1000;
+  const oldDwd = { last_update: '2026-08-15 11:00', content: [
+    { partregion_id: 121, Pollen: { Graeser: { today: '3', tomorrow: '3', dayafter_to: '3' } } },
+  ] };
+  const oldLgl = { measurements: [{ location: 'DEMUNC', polle: 'Poaceae', data: [
+    { value: 5000, to: posix('2026-08-16T18:00:00Z') },
+  ] }] };
+
+  test('stale providers fall back to valid model values, real zero and missing stay distinct', async ({ page }) => {
+    await stubMunichGeolocation(page);
+    await page.route('**/dwd-api', route => route.fulfill({ json: oldDwd }));
+    await page.route('**/lgl-api', route => route.fulfill({ json: oldLgl }));
+    await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: {
+      hourly: { time: [posix('2026-08-17T06:00:00Z')], grass_pollen: [45], birch_pollen: [0], ragweed_pollen: [null] },
+    } }));
+    await page.goto('/');
+    const row = page.locator('.p-row[data-pollen="grass"]');
+    await expect(row.locator('.p-val')).toContainText('45');
+    await expect(row.locator('.p-source')).toContainText('OM · Modell');
+    await expect(row.locator('.p-source')).toContainText('Teilwerte');
+    await expect(page.locator('.quality-coverage')).toHaveText('2 von 10 Pollenarten mit aktuellen Werten');
+    await expect(page.locator('.missing-pollen')).toContainText('Ambrosia');
+    await expect(page.locator('.missing-pollen')).not.toContainText('Birke');
+    await expect(page.locator('.no-pollen:not(.missing-pollen)')).toContainText('Birke');
+    await expect(page.locator('.stand-line')).toContainText('LGL Bayern ePIN (München): keine aktuellen/verwertbaren Werte');
+    await expect(page.locator('.stand-line')).toContainText('DWD: keine aktuellen/verwertbaren Werte');
+    await expect(page.locator('.stand-line')).toContainText('Modelllaufzeit nicht bekannt');
+  });
+
+  test('mixed-source view names actual measurement/prognosis and does not apply measurement to tomorrow', async ({ page }) => {
+    await stubMunichGeolocation(page);
+    await page.route('**/dwd-api', route => route.fulfill({ json: {
+      last_update: '2026-08-17 07:00', content: [{ partregion_id: 121, Pollen: {
+        Birke: { today: '2', tomorrow: '1' },
+        Graeser: { today: '1', tomorrow: '2' },
+      } }],
+    } }));
+    await page.route('**/lgl-api', route => route.fulfill({ json: { measurements: [
+      { location: 'DEMUNC', polle: 'Poaceae', data: [{ value: 180, to: posix('2026-08-17T05:00:00Z') }] },
+    ] } }));
+    await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: {
+      hourly: { time: [posix('2026-08-17T06:00:00Z'), posix('2026-08-18T06:00:00Z')], olive_pollen: [20, 15] },
+    } }));
+    await page.goto('/');
+    await expect(page.locator('.p-row[data-pollen="grass"] .p-source')).toContainText('ePIN · Messung');
+    await expect(page.locator('.p-row[data-pollen="birch"] .p-source')).toContainText('DWD · Prognose');
+    await expect(page.locator('.p-row[data-pollen="olive"] .p-source')).toContainText('OM · Modell');
+    await expect(page.locator('.stand-line')).toContainText('Messung bis');
+    await expect(page.locator('.stand-line')).toContainText('Prognose vom');
+    await page.locator('.day-tab').nth(1).click();
+    await expect(page.locator('.p-row[data-pollen="grass"] .p-source')).toContainText('DWD · Prognose');
+    await expect(page.locator('.stand-line')).not.toContainText('Messung bis');
+  });
+
+  test('missing today is not replaced by tomorrow, and empty future tab is not low risk', async ({ page }) => {
+    await stubMunichGeolocation(page);
+    await page.route('**/dwd-api', route => route.abort());
+    await page.route('**/lgl-api', route => route.abort());
+    await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: {
+      hourly: { time: [posix('2026-08-18T06:00:00Z')], grass_pollen: [45] },
+    } }));
+    await page.goto('/');
+    await expect(page.locator('.hero-level')).toHaveText('KeineDaten');
+    await expect(page.locator('.p-row')).toHaveCount(0);
+    await page.locator('.day-tab').nth(1).click();
+    await expect(page.locator('.p-row[data-pollen="grass"] .p-val')).toContainText('45');
+    await page.locator('.day-tab').nth(2).click();
+    await expect(page.locator('.hero-level')).toHaveText('KeineDaten');
+    await expect(page.locator('.quality-coverage')).toHaveText('0 von 10 Pollenarten mit aktuellen Werten');
+  });
+
+  test('offline cache is labelled, expired measurement and expired forecast are hidden', async ({ page }) => {
+    await stubMunichGeolocation(page);
+    let offline = false;
+    await page.route('**/dwd-api', route => route.abort());
+    await page.route('**/lgl-api', route => offline ? route.abort() : route.fulfill({ json: { measurements: [
+      { location: 'DEMUNC', polle: 'Poaceae', data: [{ value: 180, to: posix('2026-08-17T05:00:00Z') }] },
+    ] } }));
+    await page.route('**/air-quality-api.open-meteo.com/**', route => offline ? route.abort() : route.fulfill({ json: {
+      hourly: { time: [posix('2026-08-17T06:00:00Z'), posix('2026-08-18T06:00:00Z'), posix('2026-08-19T06:00:00Z')],
+        birch_pollen: [100, 100, 100] },
+    } }));
+    await page.goto('/');
+    await expect(page.locator('.p-row[data-pollen="grass"] .p-source')).toContainText('Messung');
+    await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('pollenCacheV1'))?.dataLocationKey)).toBeTruthy();
+    offline = true;
+    await page.clock.setFixedTime(new Date('2026-08-17T16:00:00Z'));
+    await page.reload();
+    await expect(page.locator('.stand-line')).toContainText('Zwischengespeicherte Ansicht');
+    await expect(page.locator('.p-row[data-pollen="grass"]')).toHaveCount(0);
+    await expect(page.locator('.p-row[data-pollen="birch"]')).toBeVisible();
+    await page.clock.setFixedTime(new Date('2026-08-19T01:00:00Z'));
+    await page.reload();
+    await expect(page.locator('.hero-level')).toHaveText('KeineDaten');
+    await expect(page.locator('.p-row')).toHaveCount(0);
+    await expect(page.locator('.stand-line')).toContainText('Abgelaufene Werte werden ausgeblendet');
+  });
+
+  test('failed lookup after city change cannot show cached values under the new city', async ({ page }) => {
+    await stubMunichGeolocation(page);
+    let fail = false;
+    await page.route('**/dwd-api', route => route.abort());
+    await page.route('**/lgl-api', route => route.abort());
+    await page.route('**/air-quality-api.open-meteo.com/**', route => fail ? route.abort() : route.fulfill({ json: OM_FIXTURE }));
+    await page.goto('/');
+    await expect(page.locator('.p-row[data-pollen="grass"]')).toBeVisible();
+    fail = true;
+    await page.evaluate(() => { navigator.geolocation.getCurrentPosition = (_success, error) => error({ code: 1 }); });
+    await page.click('#geoBtn');
+    await page.click('#openPickerBtn');
+    await page.locator('.picker-pill', { hasText: 'Wien' }).click();
+    await expect(page.locator('#locationName')).toHaveText('Wien');
+    await expect(page.locator('.state-view')).toContainText('Keine aktuellen Pollendaten verfügbar');
+    await expect(page.locator('.p-row')).toHaveCount(0);
+    const cachedLocation = await page.evaluate(() => JSON.parse(localStorage.getItem('pollenCacheV1')).locationKey);
+    expect(cachedLocation).toBe('munich');
   });
 });

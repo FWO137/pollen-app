@@ -14,7 +14,7 @@
 // touches same-origin shell assets and leaves every API call (DWD/LGL
 // redirects, Open-Meteo) to pass straight through untouched.
 
-const CACHE_NAME = 'pollen-shell-v1';
+const CACHE_NAME = 'pollen-shell-v2';
 const SHELL_PATHS = [
   '/',
   '/index.html',

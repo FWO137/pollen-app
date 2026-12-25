@@ -4,7 +4,7 @@ import PollenLogic from '../../pollen-logic.js';
 import { fetchTodayPollens, locationSignature } from '../lib/pollen-helpers.mjs';
 import { storeFor, sanitizeSubscription, sanitizeLocation, ownsSubscription, json } from '../lib/api.mjs';
 
-const { overallLevel, diffTodayPollens, formatChangeNotification, normalizeAllergenKeys } = PollenLogic;
+const { overallLevel, diffTodayPollens, formatChangeNotification, normalizeAllergenKeys, isFreshPollenEntry, pollenCoverage } = PollenLogic;
 const HISTORY_DAYS_KEPT = 14;
 const MAX_ATTEMPTS = 3;
 const LEASE_MS = 90_000; // longer than Netlify's scheduled-function execution limit
@@ -12,7 +12,7 @@ const RUN_BUDGET_MS = 22_000;
 
 async function recordHistory(store, sig, dateStr, pollens) {
   const history = (await store.get(sig, { type: 'json' })) ?? [];
-  const entry = { date: dateStr, overall: overallLevel(pollens), pollens };
+  const entry = { date: dateStr, overall: overallLevel(pollens), pollens, coverage: pollenCoverage(pollens) };
   const idx = history.findIndex((h) => h.date === dateStr);
   if (idx >= 0) history[idx] = entry; else history.push(entry);
   history.sort((a, b) => a.date.localeCompare(b.date));
@@ -54,11 +54,13 @@ async function deliverChanges({ subs, subsStore, snapStore, sig, snapshot, fresh
     const changes = diffTodayPollens(basePollens, targetPollens, {
       keys: sub.allergens, skipKeys: notifiedKeys,
     }).filter(({ key }) => basePollens?.[key] && targetPollens?.[key]
-      && basePollens[key].source === targetPollens[key].source);
+      && basePollens[key].source === targetPollens[key].source
+      && isFreshPollenEntry(basePollens[key], snapshot.dateStr)
+      && isFreshPollenEntry(targetPollens[key], snapshot.dateStr));
     if (!changes.length) continue;
     for (const change of changes) changeKeys.add(change.key);
     const { title, body } = formatChangeNotification(changes,
-      overallLevel(targetPollens, sub.allergens), sub.locationName || locationName);
+      overallLevel(targetPollens, sub.allergens), sub.locationName || locationName, pollenCoverage(targetPollens, sub.allergens));
     sends.push({ sub, title, body });
   }
 
@@ -97,7 +99,9 @@ async function deliverChanges({ subs, subsStore, snapStore, sig, snapshot, fresh
   if (retryableFailure) return { status: 'delivery-failed', snapshot: checkpoint() };
   // Preserve last known per-pollen values during partial source outages.
   const nextPollens = { ...basePollens };
-  for (const [key, value] of Object.entries(targetPollens)) if (value != null) nextPollens[key] = value;
+  for (const [key, value] of Object.entries(targetPollens)) {
+    if (isFreshPollenEntry(value, snapshot.dateStr)) nextPollens[key] = value;
+  }
   return {
     status: pending || sends.length ? 'notified' : 'no-change',
     changes: changeKeys.size,
@@ -140,12 +144,17 @@ export default async (_req, context) => {
     const start = signatures.findIndex(sig => sig > cursor);
     const ordered = start > 0 ? [...signatures.slice(start), ...signatures.slice(0, start)] : signatures;
     const results = [];
+    const sourceHealth = {};
     for (const sig of ordered) {
       if (Date.now() + 5000 >= deadline) break;
       cursor = sig;
       const { location, locationName, subs } = byLocation.get(sig);
       try {
-        const { dateStr, pollens } = await fetchTodayPollens(location);
+        const { dateStr, pollens, sourceStates } = await fetchTodayPollens(location);
+        for (const [source, status] of Object.entries(sourceStates)) {
+          const key = source + ':' + status;
+          sourceHealth[key] = (sourceHealth[key] ?? 0) + 1;
+        }
         await recordHistory(historyStore, sig, dateStr, pollens);
         const snapshot = await snapStore.get(sig, { type: 'json' });
         if (!snapshot || snapshot.dateStr !== dateStr) {
@@ -164,7 +173,7 @@ export default async (_req, context) => {
       }
     }
     console.info('pollen run', { locations: signatures.length, processed: results.length,
-      failed: results.filter(r => ['fetch-failed', 'delivery-failed'].includes(r.status)).length });
+      failed: results.filter(r => ['fetch-failed', 'delivery-failed'].includes(r.status)).length, sourceHealth });
     return json(results);
   } finally {
     await lockStore.setJSON('run', { owner: lease.owner, expiresAt: 0, cursor }, { onlyIfMatch: lease.etag });
