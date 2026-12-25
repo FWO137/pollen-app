@@ -584,7 +584,7 @@
 
   // ─── Symptom diary ───────────────────────────────────────────────────────────
   // The user's own daily "how do I feel" entries, stored client-side only
-  // (localStorage in index.html) as a list of { date, severity, note }.
+  // (localStorage in app/storage.mjs) as a list of { date, severity, note }.
   // Deliberately local-only for the MVP — no backend sync.
   const SYMPTOM_LEVELS    = ['none', 'mild', 'moderate', 'severe'];
   const SYMPTOM_LABELS_DE = { none: 'Kein Symptom', mild: 'Leicht', moderate: 'Mittel', severe: 'Stark' };
@@ -613,7 +613,7 @@
     if (!Array.isArray(raw)) return [];
     const byDate = {};
     for (const e of raw) {
-      if (typeof e?.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) continue;
+      if (typeof e?.date !== 'string' || !validDateStr(e.date)) continue;
       if (!SYMPTOM_LEVELS.includes(e.severity)) continue;
       const note = typeof e.note === 'string' ? e.note.trim().slice(0, SYMPTOM_NOTE_MAX) : '';
       byDate[e.date] = { date: e.date, severity: e.severity, note };
@@ -624,7 +624,7 @@
   // Keeps the last `keepDays` calendar days, today included.
   function pruneSymptomEntries(entries, todayStr, keepDays = SYMPTOM_KEEP_DAYS) {
     const cutoff = addDays(todayStr, -(keepDays - 1));
-    return entries.filter((e) => e.date >= cutoff);
+    return entries.filter((e) => e.date >= cutoff && e.date <= todayStr);
   }
 
   // One entry per calendar day: saving again on the same day replaces that
@@ -637,39 +637,91 @@
     return pruneSymptomEntries(merged, todayStr, keepDays);
   }
 
-  // Lines up the user's symptom entries with the server-side pollen history
-  // (netlify/functions/history.mjs) by date, for the trend view. The date
-  // axis is the union of both sources' dates, last `days` of it — so it's
-  // exactly history.slice(-days) when there are no symptom entries (the
-  // trend view's existing behavior), and still works with symptoms alone
-  // when history is empty/null (no push subscription for this location).
-  // Symptom entries only count if they fall in the last `windowDays` up to
-  // today, so a months-old entry never shows up in a "recent" trend.
-  function mergeSymptomsWithHistory(history, symptoms, todayStr, days = 7, windowDays = 14) {
-    const windowStart = addDays(todayStr, -(windowDays - 1));
-    const histByDate = {};
-    for (const h of history ?? []) if (h?.date) histByDate[h.date] = h;
-    const symByDate = {};
-    for (const s of symptoms ?? []) {
-      if (s?.date && s.date >= windowStart && s.date <= todayStr) symByDate[s.date] = s;
+  // ─── Calendar-day pollen history ──────────────────────────────────────────
+  // History is a sample from the actual day, not a reconstruction from a
+  // forecast for a future date. Never apply today's freshness limit to a
+  // historical sample: validate it against its original capture time.
+  const HISTORY_KEEP_DAYS = 90;
+  const HISTORY_RANGES = [7, 30, 90];
+
+  function cleanHistoryPollen(entry, date, captured) {
+    if (!entry || !Object.hasOwn(SOURCE_MAX_AGE_MS, entry.source) ||
+        !LEVELS.includes(entry.level) || !Number.isFinite(entry.pct) || entry.pct < 0 || entry.pct > 100 ||
+        typeof entry.display !== 'string' || entry.display.length > 20 || !/^\d+(?:[.,]\d+)*$/.test(entry.display) ||
+        entry.unit !== (entry.source === 'dwd' ? '/ 3' : 'K/m³')) return null;
+    const timestamp = typeof entry.timestamp === 'string' ? Date.parse(entry.timestamp) : NaN;
+    if (captured != null) {
+      if (!isFreshPollenEntry(entry, date, new Date(captured))) return null;
+    } else if (Number.isFinite(timestamp)) {
+      // Phase 2 stored source timestamps but no capture time. Validate
+      // source/date consistency; the original fetch age cannot be proven.
+      const reference = entry.source === 'lgl' ? timestamp - 1 : timestamp;
+      if (!isFreshPollenEntry(entry, date, new Date(reference))) return null;
+    } else if (entry.timestamp != null) {
+      return null;
     }
-    const dates = [...new Set([...Object.keys(histByDate), ...Object.keys(symByDate)])]
-      .sort()
-      .slice(-days);
-    return dates.map((date) => ({
-      date,
-      pollen: histByDate[date] ?? null,
-      symptom: symByDate[date] ?? null,
-    }));
+    const clean = { source: entry.source, level: entry.level, display: entry.display, unit: entry.unit, pct: entry.pct };
+    if (Number.isFinite(timestamp)) clean.timestamp = new Date(timestamp).toISOString();
+    if (entry.kind === 'measurement' || entry.kind === 'forecast') clean.kind = entry.kind;
+    if (Number.isInteger(entry.sampleCount) && entry.sampleCount >= 0 && entry.sampleCount <= 25) clean.sampleCount = entry.sampleCount;
+    if ([23, 24, 25].includes(entry.expectedSamples)) clean.expectedSamples = entry.expectedSamples;
+    return clean;
+  }
+
+  function historyRow(date, pollens, captured) {
+    const clean = Object.fromEntries(POLLEN.map(p => [p.key, cleanHistoryPollen(pollens?.[p.key], date, captured)]));
+    const coverage = pollenCoverage(clean);
+    if (!coverage.available) return null;
+    return { date, recordedAt: captured == null ? null : new Date(captured).toISOString(),
+      overall: overallLevel(clean), pollens: clean, coverage };
+  }
+
+  function makeHistoryEntry(date, pollens, referenceDate = new Date()) {
+    if (!validDateStr(date) || !Number.isFinite(referenceDate?.getTime?.()) || date !== berlinDateStr(referenceDate)) return null;
+    return historyRow(date, pollens, referenceDate.getTime());
+  }
+
+  // Combines local and server rows by calendar date. One whole, most
+  // recently captured sample wins (never invent a combination of readings
+  // from different retrievals); a dated sample wins over legacy entries.
+  function mergePollenHistory(histories, todayStr = berlinDateStr()) {
+    const cutoff = addDays(todayStr, -(HISTORY_KEEP_DAYS - 1));
+    const maxCapture = Date.now() + FUTURE_TOLERANCE_MS;
+    const byDate = new Map();
+    for (const history of histories) {
+      if (!Array.isArray(history)) continue;
+      for (const raw of history) {
+        if (!validDateStr(raw?.date) || raw.date < cutoff || raw.date > todayStr) continue;
+        const captured = raw.recordedAt == null ? null : typeof raw.recordedAt === 'string' ? Date.parse(raw.recordedAt) : NaN;
+        if (captured != null && (!Number.isFinite(captured) || captured > maxCapture || berlinDateStr(new Date(captured)) !== raw.date)) continue;
+        const row = historyRow(raw.date, raw.pollens, captured);
+        if (!row) continue;
+        const old = byDate.get(row.date);
+        if (!old || (row.recordedAt ?? '') >= (old.recordedAt ?? '')) byDate.set(row.date, row);
+      }
+    }
+    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  // An unbroken calendar axis makes gaps explicit instead of compressing
+  // nonconsecutive data points into adjacent days. Both rows share dates.
+  function mergeSymptomsWithHistory(history, symptoms, todayStr, days = 7) {
+    const range = HISTORY_RANGES.includes(days) ? days : 7;
+    const histByDate = new Map((history ?? []).map(h => [h.date, h]));
+    const symByDate = new Map(sanitizeSymptomEntries(symptoms).map(s => [s.date, s]));
+    return Array.from({ length: range }, (_, i) => {
+      const date = addDays(todayStr, i - range + 1);
+      return { date, pollen: histByDate.get(date) ?? null, symptom: symByDate.get(date) ?? null };
+    });
   }
 
   return {
     LOCATIONS, POLLEN, LGL_MAP, LGL_THR, OM_THR, DWD_MAP, LEVELS, SUMMARY_DE, SNAP_MAX_KM, LGL_MAX_KM, LGL_STATIONS, RAIN_THRESHOLD_MM,
-    SYMPTOM_LEVELS, SYMPTOM_LABELS_DE, SYMPTOM_KEEP_DAYS, SYMPTOM_NOTE_MAX,
+    SYMPTOM_LEVELS, SYMPTOM_LABELS_DE, SYMPTOM_KEEP_DAYS, SYMPTOM_NOTE_MAX, HISTORY_KEEP_DAYS, HISTORY_RANGES,
     highestLevel, overallLevel, isInSeason, fmtDate, fmtDataTimestamp, haversineKm, nearestLocation, nearestLglStation, normalizeAllergenKeys,
     parseDwdVal, parseDwdTimestamp, extractDWDDays, processOM, processLGL, buildDays, processWeather,
     berlinDateStr, prepareForecast, sanitizeCachedForecast, isFreshPollenEntry, pollenCoverage, SOURCE_MAX_AGE_MS,
     pollenDisplay, diffTodayPollens, formatChangeNotification,
-    localDateStr, addDays, sanitizeSymptomEntries, pruneSymptomEntries, upsertSymptomEntry, mergeSymptomsWithHistory,
+    localDateStr, addDays, sanitizeSymptomEntries, pruneSymptomEntries, upsertSymptomEntry, mergeSymptomsWithHistory, makeHistoryEntry, mergePollenHistory,
   };
 });

@@ -337,112 +337,146 @@ test.describe('season-aware "Kein Flug"', () => {
   });
 });
 
-test.describe('7-day trend view', () => {
-  const om = { hourly: { time: ['2026-08-17T00:00'], grass_pollen: [9], alder_pollen: [0], birch_pollen: [0], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
+// A valid historical sample, rather than a bare overall category.
+function historicalGrass(date, level, display, extra = {}) {
+  const timestamp = date + 'T06:00:00Z';
+  return { date, recordedAt: timestamp, pollens: { grass: { source: 'om', kind: 'forecast', level,
+    display: String(display), unit: 'K/m³', pct: 30, timestamp }, ...extra } };
+}
 
-  test('renders one dot per history day, colored by that day\'s overall level', async ({ page }) => {
-    await stubMunichGeolocation(page);
-    await page.route('**/air-quality-api.open-meteo.com/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(om) }));
-    await page.route('**/dwd-api', (route) => route.abort());
-    await page.route('**/lgl-api', (route) => route.abort());
-    const history = { history: ['none', 'low', 'medium', 'high', 'very-high'].map((overall, i) => ({ date: `2026-08-1${3 + i}`, overall, pollens: {} })) };
-    await page.route('**/.netlify/functions/history**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(history) }));
+async function stubHistoryForecast(page, fixture = OM_FIXTURE, history = []) {
+  await stubMunichGeolocation(page);
+  await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: fixture }));
+  await page.route('**/dwd-api', route => route.abort());
+  await page.route('**/lgl-api', route => route.abort());
+  await page.route('**/.netlify/functions/history**', route => route.fulfill({ json: { history } }));
+}
+const trendDay = (page, date) => page.locator(`.trend-day[data-date="${date}"]`);
+const trendDot = (page, date) => trendDay(page, date).locator('.trend-dot');
 
+test.describe('calendar history independent of push', () => {
+  test('shows actual calendar gaps and valid server samples alongside today’s local sample', async ({ page }) => {
+    await stubHistoryForecast(page, OM_FIXTURE, [
+      historicalGrass('2026-08-13', 'none', 0),
+      historicalGrass('2026-08-15', 'low', 5),
+      historicalGrass('2026-08-16', 'high', 80),
+    ]);
     await page.goto('/');
-    await expect(page.locator('.pollen-list')).toBeVisible();
-    await expect(page.locator('.trend-dot')).toHaveCount(5);
-    await expect(page.locator('.trend-dot').nth(3)).toHaveClass(/l-high/);
+    await expect(page.locator('.trend-dot')).toHaveCount(7);
+    await expect(trendDot(page, '2026-08-13')).toHaveClass(/l-none/);
+    await expect(trendDot(page, '2026-08-14')).toHaveClass(/unknown/);
+    await expect(trendDot(page, '2026-08-16')).toHaveClass(/l-high/);
+    await expect(trendDot(page, '2026-08-17')).toHaveClass(/l-high/);
+    await expect(page.locator('.trend-hint')).not.toContainText('Benachrichtigungen aktivieren');
   });
 
-  test('hides entirely when there is no history yet (not subscribed / too new), instead of showing an empty section', async ({ page }) => {
-    await stubMunichGeolocation(page);
-    await page.route('**/air-quality-api.open-meteo.com/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(om) }));
-    await page.route('**/dwd-api', (route) => route.abort());
-    await page.route('**/lgl-api', (route) => route.abort());
-    await page.route('**/.netlify/functions/history**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ history: [] }) }));
-
+  test('records today locally even when the history server has no data and push is unavailable', async ({ page }) => {
+    await stubHistoryForecast(page);
     await page.goto('/');
-    await expect(page.locator('.pollen-list')).toBeVisible();
-    await expect(page.locator('.trend-wrap')).toHaveCount(0);
+    await expect(page.locator('.trend-dot')).toHaveCount(7);
+    await expect(page.locator('.trend-dot.unknown')).toHaveCount(6);
+    await expect(trendDot(page, '2026-08-17')).toHaveClass(/l-high/);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('pollenHistoryV1') || '[]'));
+    expect(saved).toHaveLength(1);
+    expect(saved[0].history[0].date).toBe('2026-08-17');
+    expect(saved[0].history[0].pollens.grass.display).toBe('120');
+    expect(saved[0].history[0].recordedAt).toContain('2026-08-17');
   });
-});
 
-test.describe('per-pollen trend selection', () => {
-  test('tapping a pollen row shows that pollen\'s own history instead of the overall level, and "Alle" resets it', async ({ page }) => {
-    await stubMunichGeolocation(page);
-    // Today: grass is medium. History: grass swings none -> low -> high across
-    // 3 days while the *overall* level (driven by a different dominant pollen
-    // each day) stays constant at 'medium' — if the trend dots didn't switch
-    // to grass-specific levels after the tap, this would still show 3
-    // identical medium dots instead of none/low/high.
-    const om = { hourly: { time: ['2026-08-17T00:00'], grass_pollen: [45], alder_pollen: [0], birch_pollen: [0], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
-    await page.route('**/air-quality-api.open-meteo.com/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(om) }));
-    await page.route('**/dwd-api', (route) => route.abort());
-    await page.route('**/lgl-api', (route) => route.abort());
-    const history = {
-      history: [
-        { date: '2026-08-15', overall: 'medium', pollens: { grass: { level: 'none', display: '0', unit: 'K/m³', pct: 0 } } },
-        { date: '2026-08-16', overall: 'medium', pollens: { grass: { level: 'low', display: '5', unit: 'K/m³', pct: 20 } } },
-        { date: '2026-08-17', overall: 'medium', pollens: { grass: { level: 'high', display: '80', unit: 'K/m³', pct: 90 } } },
-      ],
-    };
-    await page.route('**/.netlify/functions/history**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(history) }));
-
+  test('longer ranges compare dated symptoms with older pollen, without horizontal page overflow', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => localStorage.setItem('pollenSymptomsV1', JSON.stringify([
+      { date: '2026-07-26', severity: 'moderate', note: 'Augen jucken' },
+      { date: '2026-06-01', severity: 'mild', note: 'länger her' },
+    ])));
+    await stubHistoryForecast(page, OM_FIXTURE, [
+      historicalGrass('2026-07-26', 'medium', 45),
+      historicalGrass('2026-06-01', 'low', 5),
+    ]);
     await page.goto('/');
-    await expect(page.locator('.pollen-list')).toBeVisible();
-    await expect(page.locator('.trend-label')).toHaveText('Verlauf');
+    await expect(page.locator('.trend-dot')).toHaveCount(7);
+    await page.getByRole('button', { name: '30 Tage', exact: true }).click();
+    await expect(page.locator('.trend-dot')).toHaveCount(30);
+    await expect(trendDay(page, '2026-07-26').locator('.sym-dot')).toHaveClass(/s-moderate/);
+    await expect(trendDot(page, '2026-07-26')).toHaveClass(/l-medium/);
+    await trendDay(page, '2026-07-26').click();
+    await expect(page.locator('.trend-detail')).toContainText('Augen jucken');
+    await page.getByRole('button', { name: '90 Tage', exact: true }).click();
+    await expect(page.locator('.trend-dot')).toHaveCount(90);
+    await expect(trendDay(page, '2026-06-01').locator('.sym-dot')).toHaveClass(/s-mild/);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    expect(await page.locator('.trend-scroll').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+    await page.getByRole('button', { name: '7 Tage', exact: true }).click();
+    await expect(page.locator('.trend-dot')).toHaveCount(7);
+  });
 
+  test('per-pollen history changes independently of overall level and Alle resets it', async ({ page }) => {
+    const current = { hourly: { time: ['2026-08-17T00:00'], grass_pollen: [45], birch_pollen: [0] } };
+    const birch = date => ({ birch: { source: 'om', level: 'medium', display: '30', unit: 'K/m³',
+      pct: 45, timestamp: date + 'T06:00:00Z' } });
+    await stubHistoryForecast(page, current, [
+      historicalGrass('2026-08-15', 'none', 0, birch('2026-08-15')),
+      historicalGrass('2026-08-16', 'low', 5, birch('2026-08-16')),
+    ]);
+    await page.goto('/');
+    await expect(trendDot(page, '2026-08-15')).toHaveClass(/l-medium/);
     const grassRow = page.locator('.p-row[data-pollen="grass"]');
-    await expect(grassRow).toHaveAttribute('aria-pressed', 'false');
     await grassRow.click();
-
     await expect(grassRow).toHaveAttribute('aria-pressed', 'true');
-    await expect(grassRow).toHaveClass(/selected/);
     await expect(page.locator('.trend-label')).toHaveText('Verlauf: Gräser');
-    const dots = page.locator('.trend-dot');
-    await expect(dots).toHaveCount(3);
-    await expect(dots.nth(0)).toHaveClass(/l-none/);
-    await expect(dots.nth(1)).toHaveClass(/l-low/);
-    await expect(dots.nth(2)).toHaveClass(/l-high/);
-
-    // "Alle" goes back to the overall trend.
+    await expect(trendDot(page, '2026-08-15')).toHaveClass(/l-none/);
+    await expect(trendDot(page, '2026-08-16')).toHaveClass(/l-low/);
     await page.locator('.trend-clear').click();
     await expect(page.locator('.trend-label')).toHaveText('Verlauf');
     await expect(grassRow).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.locator('.trend-dot').nth(0)).toHaveClass(/l-medium/);
-
-    // Clicking the same row again toggles it off directly (no "Alle" needed).
+    await expect(trendDot(page, '2026-08-15')).toHaveClass(/l-medium/);
     await grassRow.click();
-    await expect(grassRow).toHaveAttribute('aria-pressed', 'true');
     await grassRow.click();
     await expect(grassRow).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.locator('.trend-label')).toHaveText('Verlauf');
   });
 
-  // Regression test: tapping a row when no history exists yet (no push
-  // subscription has ever run for this location) used to highlight the row
-  // and then leave the trend section silently empty — indistinguishable
-  // from the tap doing nothing at all.
-  test('tapping a pollen row with no history yet explains why, instead of doing nothing visible', async ({ page }) => {
-    await stubMunichGeolocation(page);
-    const om = { hourly: { time: ['2026-08-17T00:00'], grass_pollen: [45], alder_pollen: [0], birch_pollen: [0], mugwort_pollen: [0], ragweed_pollen: [0], olive_pollen: [0] } };
-    await page.route('**/air-quality-api.open-meteo.com/**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(om) }));
-    await page.route('**/dwd-api', (route) => route.abort());
-    await page.route('**/lgl-api', (route) => route.abort());
-    await page.route('**/.netlify/functions/history**', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ history: [] }) }));
-
+  test('future forecast alone never creates a historical sample or a false zero', async ({ page }) => {
+    await stubHistoryForecast(page, { hourly: { time: ['2026-08-18T00:00'], grass_pollen: [45] } });
     await page.goto('/');
+    await expect(page.locator('.trend-empty')).toContainText('Noch kein Verlauf');
+    await expect(page.locator('.trend-dot')).toHaveCount(0);
+    await page.locator('.day-tab').nth(1).click();
+    await page.locator('.p-row[data-pollen="grass"]').click();
+    await expect(page.locator('.trend-label')).toHaveText('Verlauf: Gräser');
+    await expect(page.locator('.trend-empty')).toContainText('auch ohne Benachrichtigungen');
+    await expect(page.locator('.trend-dot')).toHaveCount(0);
+  });
+
+  test('local history survives a genuine offline shell reload and remains separated on a location switch', async ({ page, context }) => {
+    await stubHistoryForecast(page);
+    await page.goto('/');
+    await expect(trendDot(page, '2026-08-17')).toHaveClass(/l-high/);
+    await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+    // Force history and all other API calls to fail; no page-level shell routing.
+    await page.unroute('**/.netlify/functions/history**');
+    await page.route('**/.netlify/functions/history**', route => route.abort());
+    await page.unroute('**/air-quality-api.open-meteo.com/**');
+    await page.route('**/air-quality-api.open-meteo.com/**', route => route.abort());
+    await context.setOffline(true);
+    await page.reload();
     await expect(page.locator('.pollen-list')).toBeVisible();
-    await expect(page.locator('.trend-wrap')).toHaveCount(0);
-
-    const grassRow = page.locator('.p-row[data-pollen="grass"]');
-    await grassRow.click();
-
-    await expect(grassRow).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.locator('.trend-wrap')).toBeVisible();
+    await expect(trendDot(page, '2026-08-17')).toHaveClass(/l-high/);
+    await context.setOffline(false);
+    await page.evaluate(() => { navigator.geolocation.getCurrentPosition = (_success, error) => error({ code: 1, message: 'denied' }); });
+    await page.click('#geoBtn');
+    await page.click('#openPickerBtn');
+    await page.locator('.picker-pill', { hasText: 'Wien' }).click();
+    await expect(page.locator('#locationName')).toHaveText('Wien');
     await expect(page.locator('.trend-empty')).toContainText('Noch kein Verlauf');
     await expect(page.locator('.trend-dot')).toHaveCount(0);
   });
+});
+
+test('missing frontend module triggers visible recovery instead of a stalled loading screen', async ({ page }) => {
+  await page.route('**/app/ui/forecast.mjs', route => route.abort());
+  await page.goto('/');
+  await expect(page.locator('.state-view')).toContainText('App konnte nicht geladen werden');
+  await expect(page.locator('.retry-btn')).toBeVisible();
 });
 
 test.describe('share button', () => {

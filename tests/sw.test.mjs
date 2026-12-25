@@ -12,7 +12,7 @@ import path from 'node:path';
 
 const SW_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'sw.js');
 
-function loadSw() {
+function loadSw(overrides = {}) {
   const listeners = {};
   const shownNotifications = [];
   const sandbox = {
@@ -33,6 +33,7 @@ function loadSw() {
     console,
     URL,
     Response,
+    ...overrides,
   };
   sandbox.self.self = sandbox.self;
   vm.createContext(sandbox);
@@ -81,4 +82,37 @@ test('sw.js push handler: no data at all still shows a default notification', as
 
   assert.equal(shownNotifications.length, 1);
   assert.equal(shownNotifications[0].title, 'Pollenflug');
+});
+
+test('sw.js install precaches every frontend module and CSS file', async () => {
+  let precached = [];
+  const { listeners } = loadSw({ caches: { open: async () => ({ addAll: async paths => { precached = [...paths]; } }) } });
+  let wait;
+  listeners.install({ waitUntil: p => { wait = p; } });
+  await wait;
+  const root = path.dirname(SW_PATH);
+  const files = fs.readdirSync(path.join(root, 'app'), { recursive: true })
+    .filter(name => /\.(mjs|js|css)$/.test(name)).map(name => '/app/' + name);
+  for (const file of files) assert.ok(precached.includes(file), 'missing shell module ' + file);
+  assert.ok(precached.includes('/pollen-logic.js'));
+  assert.ok(precached.includes('/index.html'));
+  assert.equal(precached.some(p => p.includes('/.netlify/functions/')), false, 'API responses must not be cached');
+});
+
+test('sw.js fetch does not replace a good shell asset with an HTTP error', async () => {
+  let puts = 0;
+  const fallback = new Response('cached shell module');
+  const { listeners } = loadSw({
+    fetch: async () => new Response('temporary error', { status: 503 }),
+    caches: { match: async () => fallback, open: async () => ({ put: async () => { puts++; } }) },
+  });
+  let handled;
+  listeners.fetch({ request: { method: 'GET', url: 'https://pollen-check.netlify.app/app/main.mjs' },
+    respondWith: p => { handled = p; } });
+  assert.equal(await (await handled).text(), 'cached shell module');
+  assert.equal(puts, 0);
+  handled = null;
+  listeners.fetch({ request: { method: 'GET', url: 'https://pollen-check.netlify.app/.netlify/functions/history?lat=48&lon=12' },
+    respondWith: p => { handled = p; } });
+  assert.equal(handled, null, 'API stays network-only');
 });
