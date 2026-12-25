@@ -224,92 +224,183 @@
     return valid;
   }
 
+  // ─── Data quality and source time policy ─────────────────────────────────────
+  // The target area is Germany/Austria, independent of the device/runtime TZ.
+  // DWD publishes once in the morning, ePIN every 3h; the buffers below are
+  // app policy, not availability guarantees. OM does not expose a model run
+  // timestamp in this endpoint, so its limit is on retrieval age, not model age.
+  const HOUR_MS = 3600000;
+  const SOURCE_MAX_AGE_MS = { dwd: 36 * HOUR_MS, lgl: 9 * HOUR_MS, om: 36 * HOUR_MS };
+  const FUTURE_TOLERANCE_MS = 5 * 60000;
+  const MAX_POLLEN_CONCENTRATION = 1000000; // technical sanity bound, not a medical threshold
+  const MAX_FORECAST_DAYS = 7;
+
+  const berlinFormatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  });
+
+  function berlinParts(date) {
+    return Object.fromEntries(berlinFormatter.formatToParts(date).map(({ type, value }) => [type, value]));
+  }
+
+  function berlinDateStr(date = new Date()) {
+    const { year, month, day } = berlinParts(date);
+    return `${year}-${month}-${day}`;
+  }
+
+  function validDateStr(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const parsed = new Date(value + 'T00:00:00Z');
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+  }
+
+  // Parse DWD's timezone-less German local timestamp explicitly. Try the
+  // two modern Berlin offsets and round-trip to reject impossible dates
+  // (including the DST spring gap). For the repeated autumn hour choose
+  // the earlier instant, conservatively treating it as older.
+  function parseDwdTimestamp(value) {
+    if (typeof value !== 'string') return null;
+    const match = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?: Uhr)?$/.exec(value);
+    if (!match || !validDateStr(match[1])) return null;
+    const [, date, hour, minute, seconds = '00'] = match;
+    if (+hour > 23 || +minute > 59 || +seconds > 59) return null;
+    const wall = Date.parse(`${date}T${hour}:${minute}:${seconds}Z`);
+    for (const offset of [2, 1]) {
+      const ms = wall - offset * HOUR_MS;
+      const p = berlinParts(new Date(ms));
+      if (`${p.year}-${p.month}-${p.day}` === date && p.hour === hour && p.minute === minute && p.second === seconds) return ms;
+    }
+    return null;
+  }
+
+  function freshTimestamp(ms, source, now) {
+    return Number.isFinite(ms) && ms > 0 && ms <= now + FUTURE_TOLERANCE_MS &&
+      now - ms <= SOURCE_MAX_AGE_MS[source];
+  }
+
+  function validConcentration(value) {
+    return Number.isFinite(value) && value >= 0 && value <= MAX_POLLEN_CONCENTRATION;
+  }
+
+  function forecastDate(date, today) {
+    return validDateStr(date) && date >= today && date <= addDays(today, MAX_FORECAST_DAYS - 1);
+  }
+
+  function isFreshPollenEntry(entry, date, referenceDate = new Date()) {
+    if (!entry || !Object.hasOwn(SOURCE_MAX_AGE_MS, entry.source) ||
+        !LEVELS.includes(entry.level) || !Number.isFinite(entry.pct) || entry.pct < 0 || entry.pct > 100 ||
+        typeof entry.display !== 'string' || !/^\d+(?:[.,]\d+)*$/.test(entry.display) ||
+        entry.unit !== (entry.source === 'dwd' ? '/ 3' : 'K/m³')) return false;
+    const today = berlinDateStr(referenceDate);
+    if (!forecastDate(date, today) || typeof entry.timestamp !== 'string') return false;
+    const ms = Date.parse(entry.timestamp);
+    if (!freshTimestamp(ms, entry.source, referenceDate.getTime())) return false;
+    if (entry.source === 'lgl') return date === today && berlinDateStr(new Date(ms - 1)) === today;
+    if (entry.source === 'dwd') {
+      const issue = berlinDateStr(new Date(ms));
+      return date >= issue && date <= addDays(issue, 2);
+    }
+    // OM metadata reflects when our app fetched the response; a model run
+    // timestamp is not exposed here. Never present it as a model issue time.
+    const fetched = berlinDateStr(new Date(ms));
+    return date >= fetched && date <= addDays(fetched, MAX_FORECAST_DAYS - 1);
+  }
+
+  function pollenCoverage(pollens, keys = null) {
+    const wanted = keys == null ? null : new Set(keys);
+    const entries = POLLEN.filter(p => !wanted || wanted.has(p.key));
+    return { available: entries.filter(p => pollens?.[p.key] != null).length, total: entries.length };
+  }
+
   // ─── DWD ─────────────────────────────────────────────────────────────────────
   function parseDwdVal(str) {
-    if (!str || str === '-1') return null;
+    if (typeof str !== 'string' || !Object.hasOwn(DWD_MAP, str)) return null;
     const e = DWD_MAP[str];
-    if (!e) return null;
     const display = Number.isInteger(e.num) ? String(e.num) : e.num.toFixed(1);
     return { level: e.level, display, unit: '/ 3', source: 'dwd', pct: Math.round(e.num / 3 * 100) };
   }
 
   const DWD_FIELDS = ['today', 'tomorrow', 'dayafter_to'];
 
-  // `referenceDate` is the real current moment (injectable for tests).
-  // DWD publishes once a day; its `last_update` (and hence its 'today'
-  // field) can still describe *yesterday* in the hours before that day's
-  // refresh lands. Anchoring the 3-day window on `last_update` — like this
-  // function used to — silently mislabels a stale forecast as "today"
-  // instead of comparing it against the real current date and shifting
-  // which DWD field ('today'/'tomorrow'/'dayafter_to') maps to which real
-  // calendar day, dropping whatever falls outside DWD's 3-day window.
   function extractDWDDays(raw, partregionId, referenceDate = new Date()) {
-    const region = raw.content.find(r => r.partregion_id === partregionId);
-    if (!region) return null;
-    const p = region.Pollen;
-
-    const lastUpdateDate = new Date(raw.last_update.split(' ')[0] + 'T12:00:00');
-    const today = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), referenceDate.getDate(), 12);
-    const staleDays = Math.round((today - lastUpdateDate) / 86400000);
-
+    if (!Array.isArray(raw?.content)) return null;
+    const issued = parseDwdTimestamp(raw.last_update);
+    if (!freshTimestamp(issued, 'dwd', referenceDate.getTime())) return null;
+    const region = raw.content.find(r => r?.partregion_id === partregionId);
+    if (!region?.Pollen || typeof region.Pollen !== 'object') return null;
+    const today = berlinDateStr(referenceDate);
+    const issueDate = berlinDateStr(new Date(issued));
+    const timestamp = new Date(issued).toISOString();
     const days = [0, 1, 2].map(i => {
-      const d = new Date(today);
-      d.setDate(d.getDate() + i);
-      const field = DWD_FIELDS[staleDays + i]; // undefined if outside DWD's window
+      const date = addDays(today, i);
+      const field = DWD_FIELDS.find((_, offset) => addDays(issueDate, offset) === date);
       return {
-        date: d.toISOString().split('T')[0],
-        dwd: field ? {
-          hazel:   parseDwdVal(p.Hasel?.[field]),
-          alder:   parseDwdVal(p.Erle?.[field]),
-          ash:     parseDwdVal(p.Esche?.[field]),
-          birch:   parseDwdVal(p.Birke?.[field]),
-          grass:   parseDwdVal(p.Graeser?.[field]),
-          rye:     parseDwdVal(p.Roggen?.[field]),
-          mugwort: parseDwdVal(p.Beifuss?.[field]),
-          ragweed: parseDwdVal(p.Ambrosia?.[field]),
-        } : null,
+        date,
+        dwd: field ? Object.fromEntries(POLLEN.filter(p => p.dwd).map(p => {
+          const value = parseDwdVal(region.Pollen[p.dwd]?.[field]);
+          return [p.key, value ? { ...value, timestamp, kind: 'forecast' } : null];
+        })) : null,
       };
     });
     return { days, lastUpdate: raw.last_update };
   }
 
   // ─── Open-Meteo ──────────────────────────────────────────────────────────────
-  function processOM(raw) {
-    const times = raw.hourly.time;
-    const byDay = {};
+  function processOM(raw, referenceDate = new Date(), fetchedAt = referenceDate) {
+    const times = raw?.hourly?.time;
+    if (!Array.isArray(times) || !freshTimestamp(fetchedAt.getTime(), 'om', referenceDate.getTime())) return [];
+    const today = berlinDateStr(referenceDate);
+    const timestamp = fetchedAt.toISOString();
+    const byDay = new Map();
     for (let i = 0; i < times.length; i++) {
-      const date = times[i].split('T')[0];
-      if (!byDay[date]) byDay[date] = { date };
+      // POSIX timestamps let us identify the real Berlin date even on a
+      // DST transition (Open-Meteo's local ISO format uses a fixed offset).
+      // Also accept valid local ISO timestamps for compatible fixtures/data.
+      const time = times[i];
+      let date;
+      if (Number.isInteger(time) && time > 0 && Number.isFinite(new Date(time * 1000).getTime())) {
+        date = berlinDateStr(new Date(time * 1000));
+      } else if (typeof time === 'string' && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(time)) {
+        date = time.slice(0, 10);
+      } else continue;
+      if (!forecastDate(date, today)) continue;
+      if (!byDay.has(date)) byDay.set(date, {});
+      const day = byDay.get(date);
       for (const p of POLLEN) {
-        if (!p.om) continue;
-        const v = raw.hourly[p.om]?.[i];
-        if (!Number.isFinite(v) || v < 0) continue;
-        byDay[date][p.key] = Math.max(byDay[date][p.key] ?? 0, v);
+        if (!p.om || !Array.isArray(raw.hourly[p.om])) continue;
+        // Don't silently interpret explicitly incompatible units as grains/m³.
+        const unit = raw.hourly_units?.[p.om];
+        if (unit != null && !['grains/m³', 'grains/m3'].includes(String(unit).toLowerCase())) continue;
+        const v = raw.hourly[p.om][i];
+        if (!validConcentration(v)) continue;
+        const prior = day[p.key] ?? { max: 0, samples: new Set() };
+        prior.max = Math.max(prior.max, v);
+        prior.samples.add(times[i]);
+        day[p.key] = prior;
       }
     }
-    return Object.values(byDay)
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .map(day => {
-        const om = {};
-        for (const p of POLLEN) {
-          if (!p.om) continue;
-          const v = day[p.key];
-          if (v == null) continue;
-          const thr = OM_THR[p.om] || [10, 50, 200];
-          const level = v < 0.5 ? 'none'
-            : v < thr[0] ? 'low'
-            : v < thr[1] ? 'medium'
-            : v < thr[2] ? 'high' : 'very-high';
-          const display = v < 1 ? '0' : Math.round(v).toLocaleString('de-DE');
-          let pct;
-          if (v < 0.5)         pct = 0;
-          else if (v < thr[0]) pct = Math.round((v / thr[0]) * 33);
-          else if (v < thr[1]) pct = Math.round(33 + (v - thr[0]) / (thr[1] - thr[0]) * 33);
-          else                 pct = Math.min(Math.round(66 + (v - thr[1]) / (thr[2] - thr[1]) * 34), 100);
-          om[p.key] = { level, display, unit: 'K/m³', source: 'om', pct };
-        }
-        return { date: day.date, om };
-      });
+    return [...byDay.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, day]) => {
+      const om = {};
+      for (const p of POLLEN) {
+        const sample = day[p.key];
+        if (!sample) continue;
+        const v = sample.max;
+        const thr = OM_THR[p.om] || [10, 50, 200];
+        const level = v < 0.5 ? 'none' : v < thr[0] ? 'low'
+          : v < thr[1] ? 'medium' : v < thr[2] ? 'high' : 'very-high';
+        const display = v < 1 ? '0' : Math.round(v).toLocaleString('de-DE');
+        let pct;
+        if (v < 0.5) pct = 0;
+        else if (v < thr[0]) pct = Math.round((v / thr[0]) * 33);
+        else if (v < thr[1]) pct = Math.round(33 + (v - thr[0]) / (thr[1] - thr[0]) * 33);
+        else pct = Math.min(Math.round(66 + (v - thr[1]) / (thr[2] - thr[1]) * 34), 100);
+        om[p.key] = { level, display, unit: 'K/m³', source: 'om', pct, timestamp,
+          kind: 'forecast', sampleCount: sample.samples.size,
+          expectedSamples: (parseDwdTimestamp(addDays(date, 1) + ' 00:00') - parseDwdTimestamp(date + ' 00:00')) / HOUR_MS };
+      }
+      return { date, om };
+    });
   }
 
   // ─── Open-Meteo weather (rain hint) ─────────────────────────────────────────
@@ -320,69 +411,118 @@
   const RAIN_THRESHOLD_MM = 1;
 
   function processWeather(raw) {
-    const times = raw?.daily?.time ?? [];
-    const sums  = raw?.daily?.precipitation_sum ?? [];
+    const times = raw?.daily?.time;
+    const sums = raw?.daily?.precipitation_sum;
     const byDate = {};
-    for (let i = 0; i < times.length; i++) byDate[times[i]] = sums[i] ?? 0;
+    if (!Array.isArray(times) || !Array.isArray(sums)) return byDate;
+    for (let i = 0; i < times.length; i++) {
+      if (validDateStr(times[i]) && Number.isFinite(sums[i]) && sums[i] >= 0) byDate[times[i]] = sums[i];
+    }
     return byDate;
   }
 
   // ─── LGL Bayern ePIN ─────────────────────────────────────────────────────────
-  function processLGL(raw, stationId) {
-    const result = {};
-    let maxToTs = null;
+  function processLGL(raw, stationId, referenceDate = new Date()) {
+    if (!Array.isArray(raw?.measurements) || !stationId) return null;
+    const today = berlinDateStr(referenceDate);
+    const now = referenceDate.getTime();
+    const groups = new Map();
     for (const m of raw.measurements) {
-      if (m.location !== stationId) continue;
+      if (m?.location !== stationId || !Object.hasOwn(LGL_MAP, m?.polle) || !Array.isArray(m.data)) continue;
       const appKey = LGL_MAP[m.polle];
-      if (!appKey) continue;
-      const values = (m.data ?? []).map(d => d.value).filter(v => Number.isFinite(v) && v >= 0);
-      if (!values.length) continue;
-      const maxVal = Math.max(...values);
+      const group = groups.get(appKey) ?? { pollen: m.polle, max: 0, latest: 0, samples: new Set() };
       for (const d of m.data) {
-        if (d.to != null && (maxToTs == null || d.to > maxToTs)) maxToTs = d.to;
+        if (!validConcentration(d?.value) || !Number.isInteger(d.to)) continue;
+        const end = d.to * 1000;
+        if (!Number.isFinite(new Date(end).getTime()) || end <= 0 || end > now + FUTURE_TOLERANCE_MS) continue;
+        // API intervals are start inclusive/end exclusive. Midnight's
+        // interval end belongs to the previous day, not the new day's data.
+        if (berlinDateStr(new Date(end - 1)) !== today) continue;
+        if (d.from != null && (!Number.isInteger(d.from) || d.from < 0 || d.from >= d.to || d.to - d.from > 86400)) continue;
+        group.max = Math.max(group.max, d.value);
+        group.latest = Math.max(group.latest, end);
+        group.samples.add(d.to);
       }
-      const thr = LGL_THR[m.polle] || [1, 20, 200, 1000];
+      groups.set(appKey, group);
+    }
+
+    const result = {};
+    let maxToTs = 0;
+    for (const [appKey, group] of groups) {
+      // Per-pollen freshness: a recent grass measurement cannot make old
+      // birch data current. Use the maximum of today's valid measurements
+      // only if this pollen itself has a recent valid observation.
+      if (!freshTimestamp(group.latest, 'lgl', now)) continue;
+      const maxVal = group.max;
+      const thr = LGL_THR[group.pollen] || [1, 20, 200, 1000];
       const level = maxVal < thr[0] ? 'none'
-        : maxVal < thr[1] ? 'low'
-        : maxVal < thr[2] ? 'medium'
-        : maxVal < thr[3] ? 'high' : 'very-high';
+        : maxVal < thr[1] ? 'low' : maxVal < thr[2] ? 'medium' : maxVal < thr[3] ? 'high' : 'very-high';
       const display = maxVal < 1 ? '0' : Math.round(maxVal).toLocaleString('de-DE');
       let pct;
-      if (maxVal < thr[0])      pct = Math.round((maxVal / thr[0]) * 33);
+      if (maxVal < thr[0]) pct = Math.round((maxVal / thr[0]) * 33);
       else if (maxVal < thr[1]) pct = Math.round(33 + (maxVal - thr[0]) / (thr[1] - thr[0]) * 33);
       else if (maxVal < thr[2]) pct = Math.round(66 + (maxVal - thr[1]) / (thr[2] - thr[1]) * 17);
-      else                      pct = Math.min(Math.round(83 + (maxVal - thr[2]) / (thr[3] - thr[2]) * 17), 100);
-      result[appKey] = { level, display, unit: 'K/m³', source: 'lgl', pct };
+      else pct = Math.min(Math.round(83 + (maxVal - thr[2]) / (thr[3] - thr[2]) * 17), 100);
+      maxToTs = Math.max(maxToTs, group.latest);
+      result[appKey] = { level, display, unit: 'K/m³', source: 'lgl', pct,
+        timestamp: new Date(group.latest).toISOString(), kind: 'measurement', sampleCount: group.samples.size };
     }
-    const dataDate = maxToTs != null ? new Date(maxToTs * 1000).toISOString() : null;
-    return Object.keys(result).length > 0 ? { data: result, dataDate } : null;
+    return Object.keys(result).length ? { data: result, dataDate: new Date(maxToTs).toISOString() } : null;
   }
 
-  // ─── Merge ───────────────────────────────────────────────────────────────────
-  function buildDays(dwdDays, omDays, lglToday = null) {
-    const len = Math.max(dwdDays?.length ?? 0, omDays?.length ?? 0, 3);
+  // ─── Merge by actual calendar date (never by array index) ─────────────────────
+  function buildDays(dwdDays, omDays, lglToday = null, referenceDate = new Date()) {
+    const today = berlinDateStr(referenceDate);
+    const dwdByDate = new Map((dwdDays ?? []).filter(Boolean).map(day => [day.date, day.dwd]));
+    const omByDate = new Map((omDays ?? []).filter(Boolean).map(day => [day.date, day.om]));
+    const dates = [...dwdByDate.keys(), ...omByDate.keys()].filter(date => forecastDate(date, today));
+    const lastDate = dates.sort().at(-1) ?? today;
+    const len = Math.max(3, Math.round((Date.parse(lastDate) - Date.parse(today)) / 86400000) + 1);
     return Array.from({ length: len }, (_, i) => {
-      const dwd  = dwdDays?.[i]?.dwd;
-      const om   = omDays?.[i]?.om;
-      const lgl  = i === 0 ? lglToday : null;
-      const date = dwdDays?.[i]?.date ?? omDays?.[i]?.date;
-      const pollens = {};
-      for (const p of POLLEN) {
-        // One source owns the whole entry: level, number and bar. Mixing
-        // DWD's 0–3 stage with Open-Meteo's grains/m³ made the colour say
-        // one thing and the figure another. Priority is unchanged
-        // (ePIN measurement, then DWD region, then Open-Meteo).
-        if (lgl?.[p.key] != null) {
-          pollens[p.key] = lgl[p.key];
-        } else if (dwd?.[p.key] != null) {
-          pollens[p.key] = dwd[p.key];
-        } else if (om?.[p.key] != null) {
-          pollens[p.key] = om[p.key];
-        } else {
-          pollens[p.key] = null;
-        }
-      }
+      const date = addDays(today, i);
+      const dwd = dwdByDate.get(date), om = omByDate.get(date);
+      const lgl = i === 0 ? lglToday : null;
+      const pollens = Object.fromEntries(POLLEN.map(p => [p.key,
+        lgl?.[p.key] ?? dwd?.[p.key] ?? om?.[p.key] ?? null]));
       return { date, pollens };
+    });
+  }
+
+  // Shared client/server entry point. Every source is optional; a transport
+  // error (null) is distinguished from a response with no valid current
+  // data. Status describes actual usable values, not HTTP success alone.
+  function prepareForecast({ rawDwd = null, rawOM = null, rawLgl = null,
+    dwdRegion = null, stationId = null, referenceDate = new Date() } = {}) {
+    const dwd = dwdRegion != null ? extractDWDDays(rawDwd, dwdRegion, referenceDate) : null;
+    const om = processOM(rawOM, referenceDate);
+    const lgl = stationId ? processLGL(rawLgl, stationId, referenceDate) : null;
+    const days = buildDays(dwd?.days, om, lgl?.data, referenceDate);
+    const has = (values) => !!values && Object.values(values).some(Boolean);
+    const sourceStates = Object.fromEntries([
+      ['lgl', stationId, rawLgl, has(lgl?.data)],
+      ['dwd', dwdRegion, rawDwd, !!dwd?.days.some(day => has(day.dwd))],
+      ['om', true, rawOM, om.some(day => has(day.om))],
+    ].filter(([, enabled]) => enabled != null && enabled !== false)
+      .map(([source, , raw, present]) => [source, present ? 'available' : raw == null ? 'unavailable' : 'no-current-data']));
+    return { days, sourceStates };
+  }
+
+  // An offline cache may contain legacy entries, elapsed days, or expired
+  // provider data. Re-anchor to today's date and remove individual stale
+  // rows; keep date gaps explicit instead of rendering a false zero.
+  function sanitizeCachedForecast(days, referenceDate = new Date()) {
+    const today = berlinDateStr(referenceDate);
+    const byDate = new Map((Array.isArray(days) ? days : [])
+      .filter(day => forecastDate(day?.date, today)).map(day => [day.date, day.pollens]));
+    const last = [...byDate.keys()].sort().at(-1) ?? today;
+    const len = Math.max(3, Math.round((Date.parse(last) - Date.parse(today)) / 86400000) + 1);
+    return Array.from({ length: len }, (_, i) => {
+      const date = addDays(today, i);
+      const saved = byDate.get(date);
+      return { date, pollens: Object.fromEntries(POLLEN.map(p => {
+        const entry = saved?.[p.key];
+        return [p.key, isFreshPollenEntry(entry, date, referenceDate) ? entry : null];
+      })) };
     });
   }
 
@@ -419,6 +559,7 @@
         prevLevel, currLevel,
         prevValue: prevD ? `${prevD.value} ${prevD.unit}` : null,
         currValue: currD ? `${currD.value} ${currD.unit}` : null,
+        currSource: currEntry?.source ?? null,
       });
     }
     return changes;
@@ -427,12 +568,15 @@
   // Builds the push notification title/body from a diff produced by
   // diffTodayPollens(). Always includes the *new* value per changed
   // pollen (not just "something changed"), per the app's actual use case.
-  function formatChangeNotification(changes, overallLevel, locationName) {
+  function formatChangeNotification(changes, overallLevel, locationName, coverage = null) {
     const where = locationName ? ` – ${locationName}` : '';
     const title = `Pollenwerte aktualisiert${where}`;
-    const levelLine = SUMMARY_DE[overallLevel] ?? '';
+    const summary = SUMMARY_DE[overallLevel] ?? '';
+    const levelLine = coverage && coverage.available < coverage.total
+      ? `${summary} (${coverage.available}/${coverage.total} Arten)` : summary;
+    const sourceLabel = { lgl: 'ePIN Messung', dwd: 'DWD Prognose', om: 'OM Modell' };
     const changeLine = changes
-      .map((c) => (c.currValue ? `${c.name}: ${c.currValue}` : `${c.name}: keine Daten mehr`))
+      .map((c) => c.currValue ? `${c.name}: ${c.currValue}${sourceLabel[c.currSource] ? ' (' + sourceLabel[c.currSource] + ')' : ''}` : `${c.name}: keine Daten mehr`)
       .join(' · ');
     const body = [levelLine, changeLine].filter(Boolean).join(' — ');
     return { title, body };
@@ -523,7 +667,8 @@
     LOCATIONS, POLLEN, LGL_MAP, LGL_THR, OM_THR, DWD_MAP, LEVELS, SUMMARY_DE, SNAP_MAX_KM, LGL_MAX_KM, LGL_STATIONS, RAIN_THRESHOLD_MM,
     SYMPTOM_LEVELS, SYMPTOM_LABELS_DE, SYMPTOM_KEEP_DAYS, SYMPTOM_NOTE_MAX,
     highestLevel, overallLevel, isInSeason, fmtDate, fmtDataTimestamp, haversineKm, nearestLocation, nearestLglStation, normalizeAllergenKeys,
-    parseDwdVal, extractDWDDays, processOM, processLGL, buildDays, processWeather,
+    parseDwdVal, parseDwdTimestamp, extractDWDDays, processOM, processLGL, buildDays, processWeather,
+    berlinDateStr, prepareForecast, sanitizeCachedForecast, isFreshPollenEntry, pollenCoverage, SOURCE_MAX_AGE_MS,
     pollenDisplay, diffTodayPollens, formatChangeNotification,
     localDateStr, addDays, sanitizeSymptomEntries, pruneSymptomEntries, upsertSymptomEntry, mergeSymptomsWithHistory,
   };

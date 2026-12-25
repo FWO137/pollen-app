@@ -333,6 +333,12 @@
       color: var(--t1);
       white-space: nowrap;
     }
+    .p-source { display: block; font-size: 9px; font-weight: 400; color: var(--t3); white-space: normal; margin-top: 3px; line-height: 1.25; }
+    .np-source { color: var(--t3); font-size: 10px; white-space: nowrap; }
+    .quality-coverage { color: var(--t2); font-size: 11px; line-height: 1.5; margin-top: 8px; }
+    .stand-line p { margin: 0 0 4px; }
+    .stand-line a { color: inherit; text-decoration-color: var(--bdr); }
+    .data-notice { color: var(--t2); }
     .p-icon {
       display: inline-block;
       font-size: 13px;
@@ -691,7 +697,7 @@
   // very next line's destructuring throw silently — the whole app hangs
   // forever on "Standort wird ermittelt …" with no error shown at all.
   // Guard it explicitly instead of relying on that failing loudly.
-  if (!window.PollenLogic) {
+  if (!window.PollenLogic || typeof window.PollenLogic.prepareForecast !== 'function') {
     document.getElementById('srStatus') && (document.getElementById('srStatus').textContent = 'App konnte nicht geladen werden.');
     document.getElementById('content').innerHTML = `
       <div class="state-view">
@@ -706,7 +712,7 @@
   const {
     LOCATIONS, POLLEN, LEVELS, SUMMARY_DE, SNAP_MAX_KM, RAIN_THRESHOLD_MM,
     overallLevel, isInSeason, fmtDate, fmtDataTimestamp, nearestLocation, nearestLglStation,
-    extractDWDDays, processOM, processLGL, buildDays, processWeather, pollenDisplay,
+    prepareForecast, sanitizeCachedForecast, berlinDateStr, pollenCoverage, processWeather, pollenDisplay,
     SYMPTOM_LEVELS, SYMPTOM_LABELS_DE, SYMPTOM_NOTE_MAX,
     localDateStr, sanitizeSymptomEntries, upsertSymptomEntry, mergeSymptomsWithHistory,
   } = window.PollenLogic;
@@ -719,7 +725,10 @@
     selectedDay:    0,
     data:           null,
     customCoords:   null,
-    dataTimestamp:  null,
+    sourceStates:   {},
+    dataFetchedAt:  null,
+    dataLocationKey: null,
+    cachedView:     false,
     snapDistanceKm: null,
     history:        null, // last fetched by loadTrend(); null until it succeeds
     selectedPollen: null, // pollen key whose own history the trend section shows, or null for the overall trend
@@ -732,6 +741,7 @@
 
   let dwdCache = null;
   let lglCache = null;
+  const RAW_CACHE_MS = 30 * 60 * 1000;
 
   // Tracks when data was last successfully loaded, for the staleness
   // check on return-to-tab further down (see "Staleness refresh").
@@ -744,7 +754,7 @@
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      return await fetch(url, { signal: ctrl.signal });
+      return await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
     } catch (err) {
       if (err.name === 'AbortError') throw new Error('Zeitüberschreitung beim Laden');
       throw err;
@@ -768,11 +778,12 @@
   }
 
   async function fetchDWD() {
-    if (dwdCache) return dwdCache;
+    if (dwdCache && Date.now() - dwdCache.at < RAW_CACHE_MS) return dwdCache.data;
     const r = await fetchWithTimeout(dwdFetchUrl());
     if (!r.ok) throw new Error('DWD ' + r.status);
-    dwdCache = await r.json();
-    return dwdCache;
+    const data = await r.json();
+    dwdCache = { data, at: Date.now() };
+    return data;
   }
 
   // ─── Open-Meteo API ───────────────────────────────────────────────────────────
@@ -783,7 +794,7 @@
   async function fetchOM(lat, lon) {
     const vars = POLLEN.filter(p => p.om).map(p => p.om).join(',');
     const url = `https://air-quality-api.open-meteo.com/v1/air-quality`
-      + `?latitude=${lat}&longitude=${lon}&hourly=${vars}&timezone=auto&forecast_days=7`;
+      + `?latitude=${lat}&longitude=${lon}&hourly=${vars}&timezone=Europe%2FBerlin&timeformat=unixtime&forecast_days=7`;
     const r = await fetchWithTimeout(url);
     if (!r.ok) throw new Error('Open-Meteo ' + r.status);
     return r.json();
@@ -795,7 +806,7 @@
   // pollen data.
   async function fetchWeather(lat, lon) {
     const url = `https://api.open-meteo.com/v1/forecast`
-      + `?latitude=${lat}&longitude=${lon}&daily=precipitation_sum&timezone=auto&forecast_days=7`;
+      + `?latitude=${lat}&longitude=${lon}&daily=precipitation_sum&timezone=Europe%2FBerlin&forecast_days=7`;
     const r = await fetchWithTimeout(url);
     if (!r.ok) throw new Error('Open-Meteo Weather ' + r.status);
     return r.json();
@@ -846,11 +857,12 @@
   }
 
   async function fetchLGL() {
-    if (lglCache) return lglCache;
+    if (lglCache && Date.now() - lglCache.at < RAW_CACHE_MS) return lglCache.data;
     const r = await fetchWithTimeout(lglFetchUrl());
     if (!r.ok) throw new Error('LGL ' + r.status);
-    lglCache = await r.json();
-    return lglCache;
+    const data = await r.json();
+    lglCache = { data, at: Date.now() };
+    return data;
   }
 
   // ─── Cache (localStorage) ────────────────────────────────────────────────────
@@ -863,7 +875,9 @@
       const raw = localStorage.getItem(CACHE_KEY);
       if (!raw) return null;
       const c = JSON.parse(raw);
-      if (!c?.data?.length) return null;
+      if (!c || !Array.isArray(c.data)) return null;
+      if (c.customCoords && (!Number.isFinite(c.customCoords.lat) || !Number.isFinite(c.customCoords.lon) ||
+          Math.abs(c.customCoords.lat) > 90 || Math.abs(c.customCoords.lon) > 180)) c.customCoords = null;
       // localStorage is an external boundary — a locationKey that no longer
       // exists in LOCATIONS (stale cache from an older version of this app,
       // or hand-edited) combined with no GPS coords to fall back on would
@@ -884,15 +898,17 @@
   }
 
   function saveCache(locationName) {
+    if (!state.data || state.dataLocationKey !== forecastLocationKey(currentLoc())) return;
     try {
       localStorage.setItem(CACHE_KEY, JSON.stringify({
         locationKey:    state.locationKey,
         locationSource: state.locationSource,
         customCoords:   state.customCoords,
         data:          state.data,
-        dataTimestamp: state.dataTimestamp,
+        sourceStates:  state.sourceStates,
+        dataLocationKey: state.dataLocationKey,
         locationName,
-        savedAt:       Date.now(),
+        savedAt:       state.dataFetchedAt,
       }));
     } catch {
       // localStorage unavailable (e.g. private browsing) — cache is a nice-to-have, skip it.
@@ -958,64 +974,73 @@
     return { ...snapped, lgl, lglName };
   }
 
+  function forecastLocationKey(loc) {
+    if (!loc || !Number.isFinite(loc.lat) || !Number.isFinite(loc.lon)) return null;
+    return `${loc.lat.toFixed(2)},${loc.lon.toFixed(2)}|${loc.dwd ?? ''}|${loc.lgl ?? ''}`;
+  }
+
+  function hasForecastData(days) {
+    return days?.some(day => Object.values(day.pollens).some(Boolean));
+  }
+
   async function loadData({ silent = false } = {}) {
     const seq = ++loadSeq;
-    if (!silent) showLoading();
     const loc = currentLoc();
+    const key = forecastLocationKey(loc);
+    const sameLocation = !!key && state.dataLocationKey === key;
+    if (!sameLocation) {
+      // Never retain another location's pollen/rain/history under a new
+      // name if GPS changed or a manual city lookup fails.
+      state.data = null;
+      state.rainByDate = null;
+      state.history = null;
+      state.selectedPollen = null;
+      state.selectedDay = 0;
+      renderTrendView();
+    }
+    if (!silent || !state.data) showLoading();
     state.lglStationName = loc?.lglName ?? null;
 
     try {
-      let dwdDays = null, omDays = null, lglToday = null, dataTimestamp = null;
-      const lglStation = loc.lgl ?? null;
-      // Kicked off here but never awaited inline — a rain-hint fetch being
-      // slow or failing must never delay or break the actual pollen render.
-      // See the .then() further down, which patches the hint in once (if)
-      // this resolves, same fire-and-forget shape as loadTrend() below.
+      if (!key) throw new Error('Standort nicht verfügbar');
+      const dwdRegion = loc.country === 'DE' ? loc.dwd ?? null : null;
+      const stationId = loc.lgl ?? null;
       const weatherPromise = fetchWeather(loc.lat, loc.lon).then(processWeather).catch(() => null);
+      const [rawDwd, rawOM, rawLgl] = await Promise.all([
+        dwdRegion != null ? fetchDWD().catch(() => null) : null,
+        fetchOM(loc.lat, loc.lon).catch(() => null),
+        stationId ? fetchLGL().catch(() => null) : null,
+      ]);
+      if (seq !== loadSeq || key !== forecastLocationKey(currentLoc())) return;
+      const { days, sourceStates } = prepareForecast({ rawDwd, rawOM, rawLgl, dwdRegion, stationId });
+      state.sourceStates = sourceStates;
+      if (!hasForecastData(days)) throw new Error('Keine aktuellen Pollendaten verfügbar');
 
-      if (loc.country === 'DE' && loc.dwd != null) {
-        const [dwdResult, omResult, lglResult] = await Promise.allSettled([
-          fetchDWD().then(raw => extractDWDDays(raw, loc.dwd)),
-          fetchOM(loc.lat, loc.lon).then(processOM),
-          lglStation ? fetchLGL().then(raw => processLGL(raw, lglStation)) : Promise.resolve(null),
-        ]);
-        const dwdVal       = dwdResult.status === 'fulfilled' ? dwdResult.value : null;
-        dwdDays            = dwdVal?.days ?? null;
-        const dwdLastUpdate = dwdVal?.lastUpdate ?? null;
-        omDays             = omResult.status === 'fulfilled' ? omResult.value : null;
-        const lglVal       = lglResult.status === 'fulfilled' ? lglResult.value : null;
-        lglToday           = lglVal?.data ?? null;
-        const lglDataDate  = lglVal?.dataDate ?? null;
-        if (dwdDays === null && omDays === null && lglToday === null)
-          throw new Error('Alle Datenquellen nicht verfügbar');
-        dataTimestamp = lglDataDate ?? dwdLastUpdate ?? null;
-      } else {
-        const omRaw = await fetchOM(loc.lat, loc.lon);
-        omDays = processOM(omRaw);
-        dataTimestamp = null;
-      }
-
-      if (seq !== loadSeq) return; // superseded by a newer load — discard this result
-
-      state.dataTimestamp = dataTimestamp;
-      state.data = buildDays(dwdDays, omDays, lglToday);
+      const dayChanged = state.data?.[0]?.date !== days[0]?.date;
+      state.data = days;
+      if (dayChanged || state.selectedDay >= days.length) state.selectedDay = 0;
+      state.dataLocationKey = key;
+      state.dataFetchedAt = Date.now();
+      state.cachedView = false;
+      lastLoadedAt = state.dataFetchedAt;
       renderDayTabs();
       render();
       saveCache(document.getElementById('locationName').textContent);
-      lastLoadedAt = Date.now();
       loadTrend();
-      // Doesn't block the render above — the rain hint just fades in a beat
-      // later once (if) the weather fetch resolves.
       weatherPromise.then(rainByDate => {
-        if (seq !== loadSeq) return;
+        if (seq !== loadSeq || key !== forecastLocationKey(currentLoc())) return;
         state.rainByDate = rainByDate;
         render();
       });
     } catch (err) {
-      if (seq !== loadSeq) return; // superseded — don't clobber a newer render with a stale error
-      if (silent) {
-        console.warn('Background refresh failed, keeping cached view', err);
+      if (seq !== loadSeq || key !== forecastLocationKey(currentLoc())) return;
+      if (sameLocation && state.data) {
+        // Keep only still-valid cached values and do not claim a fresh
+        // origin timestamp; even an empty view is explicitly "Keine Daten".
+        state.cachedView = true;
+        render();
       } else {
+        state.data = null;
         showError(err.message);
       }
     }
@@ -1162,7 +1187,7 @@
 
       const seq = ++realNameSeq;
       reverseGeocode(coords.latitude, coords.longitude).then((name) => {
-        if (seq !== realNameSeq || !name) return; // superseded by a newer fix, or lookup failed
+        if (seq !== realNameSeq || state.locationSource !== 'gps' || !name) return; // superseded by a newer fix, or lookup failed
         nameEl.textContent = name;
         if (state.data) saveCache(name);
         syncPushSubscription();
@@ -1173,12 +1198,15 @@
 
     const onFinalError = (err) => {
       btn.classList.remove('loading');
-      if (background) {
+      if (background && state.data) {
         console.warn('Background geolocation refresh failed, keeping cached view', err.code, err.message);
+        // GPS failure does not prevent fetching pollen for the saved fix.
+        loadData({ silent: true });
         return;
       }
       console.error('Geolocation error', err.code, err.message);
       if (state.data) {
+        render();
         showKeptViewGeoFailure(err.code === 1);
         return;
       }
@@ -1237,9 +1265,10 @@
       <div class="state-view">
         <p style="font-size:24px">⚠️</p>
         <p>Daten konnten nicht geladen werden.</p>
-        <p class="err-detail">${msg}</p>
+        <p class="err-detail"></p>
         <button class="retry-btn" onclick="location.reload()">Neu laden</button>
       </div>`;
+    document.querySelector('#content .err-detail').textContent = msg;
     announce('Fehler beim Laden der Pollendaten: ' + msg);
   }
 
@@ -1250,7 +1279,8 @@
   // Overall level & dominant pollen for one day — only counting the
   // user's own allergens once a "Meine Allergene" selection is active.
   function daySummary(dayData) {
-    const overall = overallLevel(dayData.pollens, state.allergens);
+    const coverage = pollenCoverage(dayData.pollens, state.allergens);
+    const overall = coverage.available ? overallLevel(dayData.pollens, state.allergens) : null;
 
     let dominant = null, domIdx = -1;
     for (const p of POLLEN) {
@@ -1260,21 +1290,22 @@
       const idx = LEVELS.indexOf(entry.level);
       if (idx > domIdx) { domIdx = idx; dominant = p; }
     }
-    return { overall, dominant, domIdx };
+    return { overall, dominant, domIdx, coverage };
   }
 
   // Glow + hero only. Split out of render() so toggling an allergen can
   // update these in place without rebuilding the pollen list below.
   function renderHero(dayData) {
-    const { overall, dominant, domIdx } = daySummary(dayData);
+    const { overall, dominant, domIdx, coverage } = daySummary(dayData);
 
-    setGlow(overall);
+    setGlow(overall ?? '');
 
-    const words = SUMMARY_DE[overall].split(' ');
+    const summaryLabel = overall ? SUMMARY_DE[overall] : 'Keine Daten';
+    const words = summaryLabel.split(' ');
     const heroHtml = words.slice(0, -1).join(' ') + '<br>' + words[words.length - 1];
     const dominantLabel = dominant && domIdx > 0
       ? `Hauptbelastung: <strong>${dominant.name}</strong>`
-      : 'Keine aktiven Pollen';
+      : coverage.available ? 'Keine aktiven Pollen in verfügbaren Werten' : 'Belastung nicht beurteilbar';
 
     // Rain washes pollen out of the air — worth a hint on days with
     // meaningful rainfall, but only while there's actually a load to wash
@@ -1282,8 +1313,8 @@
     // hint just doesn't render if the weather fetch failed or is still in
     // flight, same as the trend section.
     const rainMm = state.rainByDate?.[dayData.date];
-    const rainExpected = overall !== 'none' && rainMm != null && rainMm >= RAIN_THRESHOLD_MM;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const rainExpected = overall != null && overall !== 'none' && rainMm != null && rainMm >= RAIN_THRESHOLD_MM;
+    const todayStr = berlinDateStr();
     const rainHtml = rainExpected
       ? `<div class="rain-hint"><span class="ri" aria-hidden="true">🌧️</span>Regen ${dayData.date === todayStr ? 'heute' : 'an diesem Tag'} erwartet – die Belastung sinkt dann oft.</div>`
       : '';
@@ -1293,38 +1324,46 @@
     summaryEl.innerHTML = `
       <div class="hero">
         <div class="hero-eyebrow">Pollenbelastung${state.allergens ? ' · Meine Allergene' : ''}</div>
-        <div class="hero-level l-${overall}">${heroHtml}</div>
+        <div class="hero-level l-${overall ?? 'unknown'}">${heroHtml}</div>
         <div class="hero-meta">
           <span>${fmtDate(dayData.date)}</span>
           <span class="hero-sep"></span>
           <span>${dominantLabel}</span>
         </div>
+        <div class="quality-coverage">${coverage.available} von ${coverage.total} Pollenarten mit aktuellen Werten</div>
         ${rainHtml}
       </div>`;
 
     const dominantText = dominant && domIdx > 0 ? `, Hauptbelastung ${dominant.name}` : '';
     const locName = document.getElementById('locationName').textContent || 'deinen Standort';
-    announce(`${SUMMARY_DE[overall]} für ${locName}${dominantText}`);
+    announce(`${summaryLabel} für ${locName}${dominantText}; ${coverage.available} von ${coverage.total} Pollenarten verfügbar`);
   }
 
   function render() {
     if (!state.data?.length) return showError('Keine Daten verfügbar');
+    const previousDate = state.data[0]?.date;
+    state.data = sanitizeCachedForecast(state.data);
+    if (previousDate !== state.data[0]?.date || state.selectedDay >= state.data.length) {
+      state.selectedDay = 0;
+      renderDayTabs();
+    }
     const dayData = state.data[state.selectedDay];
     if (!dayData) return showError('Prognosedaten nicht verfügbar');
 
-    // Sources & stand
     const SOURCE_LABELS = {
       lgl: state.lglStationName ? `LGL Bayern ePIN (${state.lglStationName})` : 'LGL Bayern ePIN',
       dwd: 'DWD',
       om: 'Open-Meteo',
     };
-    const usedSources = new Set();
+    const SOURCE_SHORT = { lgl: 'ePIN · Messung', dwd: 'DWD · Prognose', om: 'OM · Modell' };
+    const usedSources = new Map();
     for (const p of POLLEN) {
-      const src = dayData.pollens[p.key]?.source;
-      if (src) usedSources.add(src);
+      const entry = dayData.pollens[p.key];
+      if (!entry) continue;
+      const timestamps = usedSources.get(entry.source) ?? new Set();
+      timestamps.add(entry.timestamp);
+      usedSources.set(entry.source, timestamps);
     }
-    const sourceText = [...usedSources].map(s => SOURCE_LABELS[s] || s).join(' · ');
-    const standText  = fmtDataTimestamp(state.dataTimestamp);
 
     renderHero(dayData);
 
@@ -1345,8 +1384,9 @@
       return LEVELS.indexOf(bE.level) - LEVELS.indexOf(aE.level);
     });
 
-    const active   = sortedPollen.filter(p => dayData.pollens[p.key]?.level !== 'none' && dayData.pollens[p.key] !== null);
-    const noFlight = sortedPollen.filter(p => !dayData.pollens[p.key] || dayData.pollens[p.key].level === 'none');
+    const active = sortedPollen.filter(p => dayData.pollens[p.key] && dayData.pollens[p.key].level !== 'none');
+    const noFlight = sortedPollen.filter(p => dayData.pollens[p.key]?.level === 'none');
+    const unknown = sortedPollen.filter(p => dayData.pollens[p.key] == null);
     // POLLEN[].season has existed since the first version of this app but
     // was never read — split "kein Flug" into "in season but currently
     // zero" vs. "outside its season entirely" instead of lumping both
@@ -1373,9 +1413,16 @@
       row.style.setProperty('--pct', `${disp.pct ?? 0}%`);
       const valueHtml = `${disp.value}<span class="u">${disp.unit}</span>`;
       row.innerHTML = `
-        <div class="p-name"><span class="p-icon" aria-hidden="true">${p.icon}</span>${p.name}</div>
+        <div class="p-name"><span class="p-icon" aria-hidden="true">${p.icon}</span>${p.name}<span class="p-source">${SOURCE_SHORT[entry.source]}</span></div>
         <div class="p-track"><div class="p-fill"></div></div>
         <div class="p-val">${valueHtml}</div>`;
+      const sourceDetail = row.querySelector('.p-source');
+      if (entry.source === 'lgl') {
+        sourceDetail.textContent += ' · ' + new Date(entry.timestamp).toLocaleTimeString('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
+      } else if (entry.source === 'om' && Number.isInteger(entry.sampleCount) && entry.sampleCount < (entry.expectedSamples ?? 24)) {
+        sourceDetail.textContent += ' · Teilwerte';
+      }
+      sourceDetail.title = fmtDataTimestamp(entry.timestamp);
       // Tappable: shows this pollen's own history in the trend section
       // below instead of the overall level, if history is available.
       row.dataset.pollen = p.key;
@@ -1389,14 +1436,18 @@
     // Each name gets its own element so applyAllergenFilter() can fade
     // non-selected ones individually, same as the rows above.
     const npItems = pollens => pollens
-      .map(p => `<span class="np-item${isMine(p.key) ? '' : ' not-mine'}" data-pollen="${p.key}">${p.name}</span>`)
+      .map(p => {
+        const entry = dayData.pollens[p.key];
+        const provenance = entry ? ` <small class="np-source">(${SOURCE_SHORT[entry.source]}${entry.source === 'om' && entry.sampleCount < (entry.expectedSamples ?? 24) ? ' · Teilwerte' : ''})</small>` : '';
+        return `<span class="np-item${isMine(p.key) ? '' : ' not-mine'}" data-pollen="${p.key}">${p.name}${provenance}</span>`;
+      })
       .join(' · ');
 
     if (noFlightInSeason.length > 0) {
       const nf = document.createElement('div');
       nf.className = 'no-pollen';
       nf.innerHTML = `
-        <span class="np-label">Kein Flug</span>
+        <span class="np-label">Kein Flug in Daten</span>
         <span class="np-list">${npItems(noFlightInSeason)}</span>`;
       list.appendChild(nf);
     }
@@ -1405,16 +1456,69 @@
       const nf = document.createElement('div');
       nf.className = 'no-pollen';
       nf.innerHTML = `
-        <span class="np-label">Außerhalb der Saison</span>
+        <span class="np-label">Außerhalb der Saison · 0</span>
         <span class="np-list">${npItems(noFlightOutOfSeason)}</span>`;
       list.appendChild(nf);
     }
 
+    if (unknown.length) {
+      const missing = document.createElement('div');
+      missing.className = 'no-pollen missing-pollen';
+      missing.innerHTML = `<span class="np-label">Keine Daten</span><span class="np-list">${npItems(unknown)}</span>`;
+      list.appendChild(missing);
+    }
     wrap.appendChild(list);
 
     const sl = document.createElement('div');
     sl.className = 'stand-line';
-    sl.textContent = sourceText + (standText ? ' · Stand: ' + standText : '');
+    if (state.cachedView) {
+      const notice = document.createElement('p');
+      notice.className = 'data-notice';
+      notice.textContent = state.dataFetchedAt != null
+        ? `Zwischengespeicherte Ansicht · letzter erfolgreicher Abruf: ${fmtDataTimestamp(new Date(state.dataFetchedAt).toISOString())}. Abgelaufene Werte werden ausgeblendet.`
+        : 'Zwischengespeicherte Ansicht · Aktualität nicht belegt; veraltete Werte werden ausgeblendet.';
+      sl.appendChild(notice);
+    }
+    for (const [source, timestamps] of usedSources) {
+      const times = [...timestamps].sort();
+      const p = document.createElement('p');
+      const start = fmtDataTimestamp(times[0]), end = fmtDataTimestamp(times.at(-1));
+      const range = start === end ? end : `${start} – ${end}`;
+      const label = source === 'lgl' ? 'Messung bis' : source === 'dwd' ? 'Prognose vom' : 'Modellwerte abgerufen';
+      p.textContent = `${SOURCE_LABELS[source]} · ${label}: ${range}`;
+      sl.appendChild(p);
+    }
+    if (usedSources.has('lgl')) {
+      const note = document.createElement('p');
+      note.append('Messdaten: ');
+      const link = document.createElement('a');
+      link.href = 'https://epin.lgl.bayern.de/schnittstelle';
+      link.textContent = 'Bayerisches Landesamt für Gesundheit und Lebensmittelsicherheit (ePIN)';
+      note.append(link, '. Tagesmaximum und Kategorien von der App berechnet.');
+      sl.appendChild(note);
+    }
+    if (usedSources.has('om')) {
+      const note = document.createElement('p');
+      const link = document.createElement('a');
+      link.href = 'https://open-meteo.com/en/docs/air-quality-api';
+      link.textContent = 'Open-Meteo / CAMS ENSEMBLE';
+      note.append(link, ': Modelllaufzeit nicht bekannt. Teilwerte können das Tagesmaximum unterschätzen; Tagesmaximum und Kategorien von der App berechnet.');
+      sl.appendChild(note);
+    }
+    const unavailable = Object.entries(state.sourceStates).filter(([source, status]) =>
+      status !== 'available' && (source !== 'lgl' || dayData.date === berlinDateStr()) && SOURCE_LABELS[source]);
+    if (unavailable.length) {
+      const note = document.createElement('p');
+      note.className = 'data-notice';
+      note.textContent = unavailable.map(([source, status]) => `${SOURCE_LABELS[source]}: ${status === 'unavailable' ? 'nicht erreichbar' : 'keine aktuellen/verwertbaren Werte'}`).join(' · ')
+        + (usedSources.size ? '. Verfügbare Alternativquellen werden angezeigt.' : '.');
+      sl.appendChild(note);
+    }
+    if (!usedSources.size) {
+      const note = document.createElement('p');
+      note.textContent = 'Für diesen Tag liegen keine aktuellen Pollendaten vor.';
+      sl.appendChild(note);
+    }
     wrap.appendChild(sl);
 
     const shareBtn = document.createElement('button');
@@ -1439,7 +1543,8 @@
   async function shareToday(dayData, overall, dominant, domIdx) {
     const locName = document.getElementById('locationName').textContent || 'meinem Standort';
     const dominantText = dominant && domIdx > 0 ? ` Hauptbelastung: ${dominant.name}.` : '';
-    const text = `Pollenflug ${fmtDate(dayData.date)} in ${locName}: ${SUMMARY_DE[overall]}.${dominantText}`;
+    const { available, total } = pollenCoverage(dayData.pollens, state.allergens);
+    const text = `Pollenflug ${fmtDate(dayData.date)} in ${locName}: ${overall ? SUMMARY_DE[overall] : 'Keine aktuellen Daten'}.${dominantText} (${available}/${total} Pollenarten verfügbar${state.cachedView ? ', zwischengespeichert' : ''}).`;
     const url = 'https://pollen-check.netlify.app/';
     const btn = document.getElementById('shareBtn');
 
@@ -1508,10 +1613,13 @@
   // it), so an empty/failed result here just quietly drops the pollen part
   // of the section — it's not an error state worth bothering the user with.
   // renderTrendView() still shows the user's own symptom entries, if any.
+  let trendSeq = 0;
   async function loadTrend() {
+    const seq = ++trendSeq;
     const section = document.getElementById('trendSection');
     if (!section) return;
     const loc = currentLoc();
+    const locKey = forecastLocationKey(loc);
     if (!loc) { state.history = null; renderTrendView(); return; }
 
     let history;
@@ -1520,11 +1628,13 @@
       if (!r.ok) throw new Error('history ' + r.status);
       ({ history } = await r.json());
     } catch {
+      if (seq !== trendSeq || locKey !== forecastLocationKey(currentLoc())) return;
       state.history = null;
       renderTrendView();
       return;
     }
 
+    if (seq !== trendSeq || locKey !== forecastLocationKey(currentLoc())) return;
     state.history = (history && history.length >= 2) ? history : null;
     if (!state.history) state.selectedPollen = null; // nothing left to show per-pollen either
     renderTrendView();
@@ -1632,10 +1742,14 @@
         const level = pollenDef ? entry?.level : day?.overall;
         const dotClass = level ? `l-${level}` : 'unknown';
         const disp = pollenDef && entry ? pollenDisplay(entry) : null;
+        const kind = { lgl: 'ePIN Messung', dwd: 'DWD Prognose', om: 'Open-Meteo Modell' };
         const title = !day ? 'Keine Pollendaten'
-          : pollenDef ? (disp ? `${disp.value} ${disp.unit}` : 'Keine Daten')
-          : (SUMMARY_DE[day.overall] ?? '');
-        d.insertAdjacentHTML('beforeend', `<span class="trend-dot ${dotClass}" title="${title}"></span>`);
+          : pollenDef ? (disp ? `${disp.value} ${disp.unit}${kind[entry.source] ? ' · ' + kind[entry.source] : ''}` : 'Keine Daten')
+          : (SUMMARY_DE[day.overall] ?? '') + (day.coverage?.total ? ` · ${day.coverage.available}/${day.coverage.total} Pollenarten verfügbar` : '');
+        const dot = document.createElement('span');
+        dot.className = `trend-dot ${dotClass}`;
+        dot.title = title;
+        d.appendChild(dot);
       }
 
       d.insertAdjacentHTML('beforeend', `<span class="trend-date${isToday ? ' today' : ''}">${weekday}</span>`);
@@ -1822,11 +1936,18 @@
       renderSymptomSection();
       renderTrendView();
     }
-    if (lastLoadedAt == null || Date.now() - lastLoadedAt < STALE_MS) return;
+    refreshIfStale();
+  });
+
+  function refreshIfStale() {
+    if (document.visibilityState !== 'visible' || (!state.data && !state.customCoords && state.locationSource !== 'manual')) return;
+    if (lastLoadedAt != null && Date.now() - lastLoadedAt < STALE_MS) return;
+    if (state.data) render(); // remove expired rows immediately, even offline
     dwdCache = null;
     lglCache = null;
     loadData({ silent: true });
-  });
+  }
+  setInterval(refreshIfStale, STALE_MS);
 
   // ─── Theme toggle ────────────────────────────────────────────────────────────
   const THEME_KEY    = 'pollenTheme';
@@ -2139,8 +2260,16 @@
     state.locationKey    = cached.locationKey ?? state.locationKey;
     state.locationSource = cached.locationSource;
     state.customCoords   = cached.customCoords ?? null;
-    state.data           = cached.data;
-    state.dataTimestamp  = cached.dataTimestamp ?? null;
+    state.snapDistanceKm = state.customCoords ? nearestLocation(state.customCoords.lat, state.customCoords.lon).distanceKm : null;
+    state.dataLocationKey = forecastLocationKey(currentLoc());
+    state.data = sanitizeCachedForecast(
+      cached.dataLocationKey === state.dataLocationKey ? cached.data : []);
+    state.sourceStates = cached.sourceStates && typeof cached.sourceStates === 'object'
+      ? Object.fromEntries(Object.entries(cached.sourceStates).filter(([source, status]) =>
+        ['dwd', 'lgl', 'om'].includes(source) && ['available', 'unavailable', 'no-current-data'].includes(status))) : {};
+    state.dataFetchedAt = Number.isFinite(cached.savedAt) && cached.savedAt > 0 && cached.savedAt <= Date.now() ? cached.savedAt : null;
+    state.cachedView = true;
+    lastLoadedAt = state.dataFetchedAt;
     state.lglStationName = currentLoc()?.lglName ?? null;
     document.getElementById('locationName').textContent =
       cached.locationName || LOCATIONS[state.locationKey]?.name || 'Standort';

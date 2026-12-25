@@ -5,7 +5,8 @@ import PollenLogic from '../pollen-logic.js';
 const {
   LOCATIONS, LEVELS, SNAP_MAX_KM, LGL_MAX_KM,
   highestLevel, overallLevel, isInSeason, fmtDate, fmtDataTimestamp, haversineKm, nearestLocation, nearestLglStation, normalizeAllergenKeys,
-  parseDwdVal, extractDWDDays, processOM, processLGL, buildDays, processWeather,
+  parseDwdVal, parseDwdTimestamp, extractDWDDays, processOM, processLGL, buildDays, processWeather,
+  berlinDateStr, prepareForecast, sanitizeCachedForecast, isFreshPollenEntry, pollenCoverage,
   pollenDisplay, diffTodayPollens, formatChangeNotification,
   SYMPTOM_KEEP_DAYS, SYMPTOM_NOTE_MAX,
   localDateStr, addDays, sanitizeSymptomEntries, pruneSymptomEntries, upsertSymptomEntry, mergeSymptomsWithHistory,
@@ -125,7 +126,7 @@ test('extractDWDDays: reads the matching partregion and produces 3 days when las
     ],
   };
   // last_update's date matches "today" -> no staleness, straight 0/1/2 mapping.
-  const referenceDate = new Date(2026, 7, 9, 10, 0);
+  const referenceDate = new Date('2026-08-09T12:00:00Z');
   const result = extractDWDDays(raw, 121, referenceDate);
   assert.equal(result.days.length, 3);
   assert.equal(result.lastUpdate, '2026-08-09 12:00');
@@ -137,7 +138,7 @@ test('extractDWDDays: reads the matching partregion and produces 3 days when las
 
 test('extractDWDDays: unknown partregion returns null', () => {
   const raw = { last_update: '2026-08-09 12:00', content: [{ partregion_id: 999, Pollen: {} }] };
-  assert.equal(extractDWDDays(raw, 121, new Date(2026, 7, 9)), null);
+  assert.equal(extractDWDDays(raw, 121, new Date('2026-08-09T12:00:00Z')), null);
 });
 
 test('extractDWDDays: a last_update stuck on yesterday (not-yet-refreshed) does not mislabel stale data as "today"', () => {
@@ -158,7 +159,7 @@ test('extractDWDDays: a last_update stuck on yesterday (not-yet-refreshed) does 
       },
     }],
   };
-  const referenceDate = new Date(2026, 7, 10, 7, 50); // real "today" is 2026-08-10
+  const referenceDate = new Date('2026-08-10T05:50:00Z'); // real "today" is 2026-08-10
   const result = extractDWDDays(raw, 121, referenceDate);
 
   assert.equal(result.days[0].date, '2026-08-10'); // real today, not last_update's date
@@ -183,7 +184,7 @@ test('processOM: takes the daily max per pollen and buckets into levels', () => 
       grass_pollen: [0, 5, 0],     // day 1 max 5 -> below 10 -> 'low'
     },
   };
-  const days = processOM(raw);
+  const days = processOM(raw, new Date('2026-08-09T12:00:00Z'));
   assert.equal(days.length, 2);
   assert.equal(days[0].om.birch.level, 'high');
   assert.equal(days[0].om.grass.level, 'low');
@@ -199,21 +200,25 @@ test('processWeather: maps daily precipitation_sum onto its date', () => {
 test('processWeather: missing/malformed input returns an empty map instead of throwing', () => {
   assert.deepEqual(processWeather({}), {});
   assert.deepEqual(processWeather(null), {});
-  assert.deepEqual(processWeather({ daily: { time: ['2026-08-17'] } }), { '2026-08-17': 0 }); // no precipitation_sum array -> defaults to 0
+  assert.deepEqual(processWeather({ daily: { time: ['2026-08-17'] } }), {}); // no measurements, not zero
 });
 
 test('processLGL: picks the max reading per station and returns the latest "to" timestamp', () => {
+  const now = new Date('2026-08-09T14:00:00Z');
+  const ts = (h) => Date.parse(`2026-08-09T${h}:00:00Z`) / 1000;
   const raw = {
     measurements: [
-      { location: 'DEMUNC', polle: 'Betula', data: [{ value: 50, to: 1000 }, { value: 10, to: 2000 }] },
-      { location: 'DEMUNC', polle: 'Ambrosia', data: [{ value: 1000, to: 1500 }] }, // very-high
-      { location: 'DEFEUC', polle: 'Betula', data: [{ value: 999, to: 9999 }] },     // different station, ignored
+      { location: 'DEMUNC', polle: 'Betula', data: [{ value: 50, to: ts('08') }, { value: 10, to: ts('12') }] },
+      { location: 'DEMUNC', polle: 'Ambrosia', data: [{ value: 1000, to: ts('11') }] },
+      { location: 'DEFEUC', polle: 'Betula', data: [{ value: 999, to: ts('13') }] },
     ],
   };
-  const result = processLGL(raw, 'DEMUNC');
-  assert.equal(result.data.birch.level, 'medium'); // max(50,10)=50, thr [1,20,200,1000] -> 'medium'
+  const result = processLGL(raw, 'DEMUNC', now);
+  assert.equal(result.data.birch.level, 'medium');
   assert.equal(result.data.ragweed.level, 'very-high');
-  assert.equal(result.dataDate, new Date(2000 * 1000).toISOString());
+  assert.equal(result.dataDate, new Date(ts('12') * 1000).toISOString());
+  assert.equal(result.data.birch.timestamp, result.dataDate);
+  assert.equal(result.data.ragweed.timestamp, new Date(ts('11') * 1000).toISOString());
 });
 
 test('processLGL: no matching station returns null', () => {
@@ -226,7 +231,7 @@ test('buildDays: LGL takes priority over DWD, DWD over Open-Meteo', () => {
   const omDays  = [{ date: '2026-08-09', om: { birch: { level: 'high', source: 'om', display: '123' }, ragweed: { level: 'low', source: 'om' } } }];
   const lglToday = { birch: { level: 'very-high', source: 'lgl' } };
 
-  const days = buildDays(dwdDays, omDays, lglToday);
+  const days = buildDays(dwdDays, omDays, lglToday, new Date('2026-08-09T12:00:00Z'));
   assert.equal(days[0].pollens.birch.level, 'very-high'); // LGL wins
   assert.equal(days[0].pollens.birch.source, 'lgl');
   assert.equal(days[0].pollens.grass.level, 'medium');    // DWD wins (no LGL entry)
@@ -240,7 +245,7 @@ test('buildDays: a DWD row keeps its own level and scale when Open-Meteo disagre
   // (1 / 3); Open-Meteo would have said high — the DWD entry wins whole.
   const dwdDays = [{ date: '2026-08-09', dwd: { birch: { level: 'low', display: '1', unit: '/ 3', pct: 33, source: 'dwd' } } }];
   const omDays  = [{ date: '2026-08-09', om: { birch: { level: 'high', display: '77', unit: 'K/m³', pct: 92, source: 'om' } } }];
-  const days = buildDays(dwdDays, omDays, null);
+  const days = buildDays(dwdDays, omDays, null, new Date('2026-08-09T12:00:00Z'));
   const birch = days[0].pollens.birch;
   assert.equal(birch.level, 'low');
   assert.equal(birch.display, '1');
@@ -253,7 +258,7 @@ test('buildDays: a DWD row keeps its own level and scale when Open-Meteo disagre
 
 test('buildDays: DWD entries with no Open-Meteo coverage stay on the DWD scale', () => {
   const dwdDays = [{ date: '2026-08-09', dwd: { hazel: { level: 'low', display: '1', unit: '/ 3', source: 'dwd' } } }];
-  const days = buildDays(dwdDays, null, null);
+  const days = buildDays(dwdDays, null, null, new Date('2026-08-09T12:00:00Z'));
   assert.equal(days[0].pollens.hazel.display, '1');
   assert.equal(days[0].pollens.hazel.unit, '/ 3');
 });
@@ -532,7 +537,131 @@ test('processOM: unavailable readings are not fabricated as zero pollen', () => 
   const [day] = processOM({ hourly: {
     time: ['2026-08-17T12:00', '2026-08-17T13:00'],
     grass_pollen: [null, null], birch_pollen: [null, 0],
-  } });
+  } }, new Date('2026-08-17T12:00:00Z'));
   assert.equal(day.om.grass, undefined);
   assert.equal(day.om.birch.level, 'none');
+});
+
+test('quality: Berlin calendar and DWD timestamp respect timezone, DST, and valid dates', () => {
+  assert.equal(berlinDateStr(new Date('2026-08-16T22:30:00Z')), '2026-08-17');
+  assert.equal(parseDwdTimestamp('2026-08-17 11:00 Uhr'), Date.parse('2026-08-17T09:00:00Z'));
+  assert.equal(parseDwdTimestamp('2026-12-17 11:00'), Date.parse('2026-12-17T10:00:00Z'));
+  for (const invalid of ['2026-02-30 11:00', '2026-03-29 02:15', '2026-08-17 25:00', 'unknown', null]) {
+    assert.equal(parseDwdTimestamp(invalid), null);
+  }
+  assert.equal(parseDwdTimestamp('2026-10-25 02:30'), Date.parse('2026-10-25T00:30:00Z'));
+});
+
+test('quality: reject future or over-36-hour DWD issue and malformed region; exact age boundary', () => {
+  const now = new Date('2026-08-17T12:00:00Z');
+  const dwd = (last_update) => ({ last_update, content: [{ partregion_id: 121, Pollen: {
+    Graeser: { today: '3', tomorrow: '2', dayafter_to: '1' },
+  } }] });
+  assert.equal(extractDWDDays(dwd('2026-08-18 12:00'), 121, now), null);
+  assert.equal(extractDWDDays(dwd('2026-08-16 01:59'), 121, now), null);
+  assert.equal(extractDWDDays({ ...dwd('2026-08-17 11:00'), content: null }, 121, now), null);
+  assert.equal(extractDWDDays(dwd('2026-08-16 02:00'), 121, now)?.days[0].dwd.grass.level, 'medium');
+  assert.equal(parseDwdVal('constructor'), null);
+});
+
+test('quality: OM does not invent zero, ignores invalid time/value, keeps real zero and valid partial values', () => {
+  const now = new Date('2026-08-17T12:00:00Z');
+  const raw = { hourly: {
+    time: ['2026-08-16T12:00', '2026-08-17T00:00', '2026-08-17T01:00', '2026-08-17T02:00',
+      '2026-08-17T03:00', '2026-08-17T04:00', '2026-08-17T99:00', '2026-08-18T00:00', '2026-09-10T00:00'],
+    grass_pollen: [500, -1, '12', null, 1000001, 0, 100, 45, 99],
+    birch_pollen: [1, null, null, null, null, null, 500, null, null],
+    alder_pollen: Array(9).fill(100),
+  }, hourly_units: { grass_pollen: 'grains/m³', alder_pollen: 'mg/m³' } };
+  const days = processOM(raw, now);
+  assert.deepEqual(days.map(d => d.date), ['2026-08-17', '2026-08-18']);
+  assert.equal(days[0].om.grass.level, 'none');
+  assert.equal(days[0].om.grass.sampleCount, 1);
+  assert.equal(days[0].om.birch, undefined);
+  assert.equal(days[0].om.alder, undefined, 'incompatible concentration units are rejected');
+  assert.equal(days[1].om.grass.level, 'medium');
+  assert.equal(days[1].om.grass.kind, 'forecast');
+  assert.deepEqual(processOM(raw, now, new Date('2026-08-15T00:00:00Z')), []);
+  assert.deepEqual(processOM({ hourly: { time: 123 } }, now), []);
+});
+
+test('quality: ePIN only current-day valid intervals, freshness per pollen and duplicate records merged', () => {
+  const now = new Date('2026-08-17T15:00:00Z');
+  const ts = (s) => Date.parse(s) / 1000;
+  const series = (polle, data, location = 'DEMUNC') => ({ polle, data, location });
+  const result = processLGL({ measurements: [
+    series('Poaceae', [
+      { value: 99999, to: ts('2026-08-16T22:00:00Z') }, // exclusive midnight end = yesterday
+      { value: 20, to: ts('2026-08-17T08:00:00Z') },
+      { value: -1, to: ts('2026-08-17T12:00:00Z') },
+      { value: 9999, to: ts('2026-08-17T19:00:00Z') }, // future
+      { value: 500, to: ts('2026-08-17T14:00:00Z'), from: ts('2026-08-17T15:00:00Z') },
+    ]),
+    series('Poaceae', [{ value: 15, to: ts('2026-08-17T14:00:00Z') }]),
+    series('Betula', [{ value: 900, to: ts('2026-08-17T05:00:00Z') }, { value: null, to: ts('2026-08-17T14:00:00Z') }]),
+    series('Ambrosia', [{ value: 0, to: ts('2026-08-17T14:00:00Z') }]),
+    series('Poaceae', [{ value: 4000, to: ts('2026-08-17T14:00:00Z') }], 'DEFEUC'),
+  ] }, 'DEMUNC', now);
+  assert.equal(result.data.grass.display, '20');
+  assert.equal(result.data.grass.sampleCount, 2);
+  assert.equal(result.data.grass.kind, 'measurement');
+  assert.equal(result.data.birch, undefined, 'fresh grass does not make old/invalid birch current');
+  assert.equal(result.data.ragweed.level, 'none');
+  assert.equal(processLGL({ measurements: [{ location: 'DEMUNC', polle: 'Betula', data: [{}] }] }, 'DEMUNC', now), null);
+});
+
+test('quality: date-based merge preserves real gaps, today is never tomorrow', () => {
+  const now = new Date('2026-08-17T12:00:00Z');
+  const result = prepareForecast({
+    referenceDate: now, dwdRegion: 121, stationId: 'DEMUNC',
+    rawDwd: { last_update: '2026-08-15 09:00', content: [{ partregion_id: 121, Pollen: { Graeser: { today: '3' } } }] },
+    rawLgl: { measurements: [{ location: 'DEMUNC', polle: 'Poaceae', data: [{ value: 999, to: 1 }] }] },
+    rawOM: { hourly: { time: ['2026-08-18T12:00', '2026-08-20T12:00'], grass_pollen: [45, 99] } },
+  });
+  assert.deepEqual(result.sourceStates, { lgl: 'no-current-data', dwd: 'no-current-data', om: 'available' });
+  assert.deepEqual(result.days.map(d => d.date), ['2026-08-17', '2026-08-18', '2026-08-19', '2026-08-20']);
+  assert.equal(result.days[0].pollens.grass, null);
+  assert.equal(result.days[1].pollens.grass.source, 'om');
+  assert.equal(result.days[2].pollens.grass, null);
+  assert.equal(pollenCoverage(result.days[0].pollens).available, 0);
+});
+
+test('quality: cached rows expire by source, legacy values lack provenance, dates re-anchor at midnight', () => {
+  const loaded = new Date('2026-08-17T10:00:00Z');
+  const { days } = prepareForecast({ referenceDate: loaded, dwdRegion: 121, stationId: 'DEMUNC',
+    rawDwd: { last_update: '2026-08-16 10:00', content: [{ partregion_id: 121, Pollen: { Birke: { tomorrow: '2', dayafter_to: '2' } } }] },
+    rawLgl: { measurements: [{ location: 'DEMUNC', polle: 'Poaceae', data: [{ value: 50, to: loaded.getTime() / 1000 }] }] },
+    rawOM: { hourly: { time: ['2026-08-17T12:00', '2026-08-18T12:00', '2026-08-19T12:00'], olive_pollen: [4, 5, 6] } },
+  });
+  days[0].pollens.ash = { source: 'dwd', level: 'high', display: '3', pct: 100, unit: '/ 3' };
+  const current = sanitizeCachedForecast(days, loaded);
+  assert.equal(current[0].pollens.ash, null);
+  assert.equal(current[0].pollens.grass.source, 'lgl');
+  const late = sanitizeCachedForecast(days, new Date('2026-08-17T21:59:00Z'));
+  assert.equal(late[0].pollens.grass, null);
+  assert.equal(late[0].pollens.birch, null);
+  assert.equal(late[0].pollens.olive.source, 'om');
+  const rollover = sanitizeCachedForecast(days, new Date('2026-08-17T22:01:00Z'));
+  assert.equal(rollover[0].date, '2026-08-18');
+  assert.equal(rollover[0].pollens.olive.display, '5');
+  assert.equal(sanitizeCachedForecast(days, new Date('2026-08-19T01:00:00Z'))[0].pollens.olive, null);
+  assert.equal(isFreshPollenEntry(current[0].pollens.grass, '2026-08-18', loaded), false);
+});
+
+test('quality: POSIX forecast timestamps align to Berlin dates across DST; expected hours are 23/25', () => {
+  const posix = (s) => Date.parse(s) / 1000;
+  const spring = processOM({ hourly: {
+    time: [posix('2026-03-28T23:00:00Z'), posix('2026-03-29T21:00:00Z'), posix('2026-03-29T22:00:00Z')],
+    grass_pollen: [5, 6, 9],
+  } }, new Date('2026-03-29T12:00:00Z'));
+  assert.equal(spring[0].date, '2026-03-29');
+  assert.equal(spring[0].om.grass.display, '6');
+  assert.equal(spring[0].om.grass.expectedSamples, 23);
+  assert.equal(spring[1].date, '2026-03-30');
+  const autumn = processOM({ hourly: {
+    time: [posix('2026-10-25T00:00:00Z'), posix('2026-10-25T01:00:00Z')],
+    grass_pollen: [5, 15],
+  } }, new Date('2026-10-25T12:00:00Z'));
+  assert.equal(autumn[0].om.grass.sampleCount, 2);
+  assert.equal(autumn[0].om.grass.expectedSamples, 25);
 });
