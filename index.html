@@ -10,12 +10,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#F7F6F0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#101C1B" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#F4F6F2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0F1A18" media="(prefers-color-scheme: dark)">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
   <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png">
+  <link rel="preload" href="/assets/fonts/PlusJakartaSans-Variable.woff2" as="font" type="font/woff2" crossorigin>
   <title>Pollenflug</title>
   <meta name="description" content="Pollenflug-Vorhersage für Bayern, Baden-Württemberg und Österreich – Standort, Belastung und die nächsten 7 Tage auf einen Blick.">
   <meta property="og:type" content="website">
@@ -42,18 +43,38 @@
 
     <header class="header" id="appHeader">
       <div class="topbar">
-        <a class="brand" href="#appHeader" aria-label="Pollenflug – Übersicht"><span class="brand-mark" aria-hidden="true"></span><span>Pollenflug<span class="brand-point">.</span></span></a>
-        <div class="location-actions">
-          <button class="location-btn" id="geoBtn" aria-label="Standort aktualisieren" title="Standort aktualisieren">
-            <span class="location-symbol" aria-hidden="true"></span><span id="locationName">Standort ermitteln …</span>
-          </button>
-          <button class="place-btn" id="chooseLocationBtn" type="button" aria-label="Ort wählen">Ort wählen <span aria-hidden="true">⌄</span></button>
-        </div>
+        <a class="brand" href="#appHeader" aria-label="Pollenflug – Übersicht">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20c0-7 4-11 9-13-1 6-4 10-9 13z"/>
+              <path d="M12 20C12 13 8 9 3 7c1 6 4 10 9 13z"/>
+              <path d="M12 20V9"/>
+            </svg>
+          </span>
+          <span>Pollenflug<span class="brand-point">.</span></span>
+        </a>
+        <button class="location-btn" id="chooseLocationBtn" type="button" aria-label="Ort wählen" aria-haspopup="dialog">
+          <svg class="location-pin" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 21s7-5.4 7-11a7 7 0 1 0-14 0c0 5.6 7 11 7 11z"/>
+            <circle cx="12" cy="10" r="2.4"/>
+          </svg>
+          <span id="locationName">Standort ermitteln …</span>
+          <span class="location-caret" aria-hidden="true">⌄</span>
+        </button>
       </div>
       <nav class="section-nav" id="sectionNav" aria-label="App-Bereiche">
-        <a href="#appHeader" aria-current="location"><span class="nav-icon nav-overview" aria-hidden="true"></span>Übersicht</a>
-        <a href="#dashboardSide"><span class="nav-icon nav-diary" aria-hidden="true"></span>Tagebuch</a>
-        <a href="#settings"><span class="nav-icon nav-settings" aria-hidden="true"></span>Einstellungen</a>
+        <a href="#appHeader" aria-current="location">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11.5 12 4l8 7.5"/><path d="M7 10.5V20h10v-9.5"/></svg>
+          Übersicht
+        </a>
+        <a href="#dashboardSide">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="4" width="12" height="16" rx="2"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
+          Tagebuch
+        </a>
+        <a href="#settings">
+          <svg class="nav-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2.2M12 18.3V20.5M4.9 6.5l1.6 1.6M17.5 16l1.6 1.6M3.5 12h2.2M18.3 12H20.5M4.9 17.5l1.6-1.6M17.5 8l1.6-1.6"/></svg>
+          Einstellungen
+        </a>
       </nav>
     </header>
 
@@ -63,6 +84,14 @@
         <section id="forecastBlock" hidden class="forecast-card" aria-label="Tage auswählen">
           <div class="section-heading"><h2>Prognose</h2><span id="forecastRange" class="section-meta"></span></div>
           <div class="day-tabs" id="dayTabs" aria-label="Tagauswahl" role="tablist"></div>
+          <div class="forecast-legend" aria-hidden="true">
+            <span><i class="legend-dot l-none"></i>Kaum</span>
+            <span><i class="legend-dot l-low"></i>Gering</span>
+            <span><i class="legend-dot l-medium"></i>Mittel</span>
+            <span><i class="legend-dot l-high"></i>Hoch</span>
+            <span><i class="legend-dot l-very-high"></i>Sehr hoch</span>
+            <span><i class="legend-dot l-unknown"></i>Keine Daten</span>
+          </div>
         </section>
         <section id="content" aria-label="Pollenarten"></section>
       </div>
@@ -74,24 +103,40 @@
 
     <dialog id="locationDialog" aria-labelledby="locationDialogTitle">
       <div class="dialog-head"><h2 id="locationDialogTitle">Ort wählen</h2><button id="closeLocationDialog" type="button" class="place-btn">Schließen</button></div>
+      <button class="picker-retry" id="geoBtn" type="button" aria-label="Standort aktualisieren">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+          <circle cx="12" cy="10" r="3"/>
+        </svg>
+        Aktuellen Standort verwenden
+      </button>
       <div id="locationChoices"></div>
     </dialog>
 
     <footer class="footer" id="settings">
       <h2 class="footer-title">Einstellungen</h2>
-      <div class="settings-grid">
-      <button class="theme-toggle" id="themeToggle" type="button">Darstellung: <span id="themeToggleLabel">Automatisch</span></button>
-      <details class="allergen-settings" id="allergenSettings">
-        <summary class="theme-toggle">Meine Allergene: <span id="allergenSummary">Alle</span></summary>
-        <div class="allergen-list" id="allergenList" role="group" aria-label="Meine Allergene"></div>
-        <span class="notify-hint">Nicht ausgewählte Pollen werden ausgegraut; die Gesamtbelastung zählt nur deine Auswahl.</span>
-      </details>
-      <div id="notifySection" class="notification-setting"></div>
-      <details class="health-settings" id="healthSettings">
-        <summary class="theme-toggle">Betriebsstatus</summary>
-        <p id="healthResult" role="status">Prüft die geplanten Daten- und Push-Aufgaben, nicht die Zustellung an dein Gerät.</p>
-        <button class="share-btn" id="healthCheckBtn" type="button">Status prüfen</button>
-      </details>
+      <div class="settings-list">
+        <button class="settings-row theme-toggle" id="themeToggle" type="button">
+          <span>Darstellung</span>
+          <span class="settings-value"><span id="themeToggleLabel">Automatisch</span><span aria-hidden="true">›</span></span>
+        </button>
+        <details class="settings-row allergen-settings" id="allergenSettings">
+          <summary class="theme-toggle">
+            <span>Meine Allergene</span>
+            <span class="settings-value"><span id="allergenSummary">Alle</span><span aria-hidden="true">›</span></span>
+          </summary>
+          <div class="allergen-list" id="allergenList" role="group" aria-label="Meine Allergene"></div>
+          <span class="notify-hint">Nicht ausgewählte Pollen werden ausgegraut; die Gesamtbelastung zählt nur deine Auswahl.</span>
+        </details>
+        <div id="notifySection" class="settings-row notification-setting"></div>
+        <details class="settings-row health-settings" id="healthSettings">
+          <summary class="theme-toggle">
+            <span>Betriebsstatus</span>
+            <span class="settings-value" aria-hidden="true">›</span>
+          </summary>
+          <p id="healthResult" role="status">Prüft die geplanten Daten- und Push-Aufgaben, nicht die Zustellung an dein Gerät.</p>
+          <button class="share-btn" id="healthCheckBtn" type="button">Status prüfen</button>
+        </details>
       </div>
       <div class="credits"><a href="https://www.dwd.de" target="_blank" rel="noopener">DWD</a> ·
       <a href="https://epin.lgl.bayern.de" target="_blank" rel="noopener">LGL Bayern ePIN</a> ·

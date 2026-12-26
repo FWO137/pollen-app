@@ -140,6 +140,7 @@ export function initLocationDialog() {
       button.addEventListener('click', () => {
         geoSeq++; realNameSeq++;
         document.getElementById('geoBtn').classList.remove('loading');
+        document.getElementById('chooseLocationBtn')?.classList.remove('loading');
         state.locationKey = key;
         state.locationSource = 'manual';
         state.customCoords = null;
@@ -156,11 +157,13 @@ export function initLocationDialog() {
   }
   document.getElementById('chooseLocationBtn').addEventListener('click', () => dialog.showModal());
   document.getElementById('closeLocationDialog').addEventListener('click', () => dialog.close());
+  document.getElementById('geoBtn').addEventListener('click', () => dialog.close());
 }
 
 export function requestGeo({ background = false } = {}) {
   const requestId = ++geoSeq;
   const btn    = document.getElementById('geoBtn');
+  const pill   = document.getElementById('chooseLocationBtn');
   const nameEl = document.getElementById('locationName');
   const keepView = !!state.data;
 
@@ -172,6 +175,7 @@ export function requestGeo({ background = false } = {}) {
   }
 
   btn.classList.add('loading');
+  pill?.classList.add('loading');
   if (!background && !keepView) {
     nameEl.textContent = 'Standort wird ermittelt …';
     showLoading();
@@ -180,6 +184,7 @@ export function requestGeo({ background = false } = {}) {
   const onSuccess = ({ coords }) => {
     if (requestId !== geoSeq) return;
     btn.classList.remove('loading');
+    pill?.classList.remove('loading');
     const { key: nearest, distanceKm } = nearestLocation(coords.latitude, coords.longitude);
     state.locationSource = 'gps';
     state.locationKey    = nearest;
@@ -206,6 +211,7 @@ export function requestGeo({ background = false } = {}) {
   const onFinalError = (err) => {
     if (requestId !== geoSeq) return;
     btn.classList.remove('loading');
+    pill?.classList.remove('loading');
     if (background && state.data) {
       console.warn('Background geolocation refresh failed, keeping cached view', err.code, err.message);
       // GPS failure does not prevent fetching pollen for the saved fix.

@@ -96,8 +96,24 @@ test('sw.js install precaches every frontend module, CSS file and local hero ima
   for (const file of files) assert.ok(precached.includes(file), 'missing shell module ' + file);
   assert.ok(precached.includes('/pollen-logic.js'));
   assert.ok(precached.includes('/index.html'));
-  assert.ok(precached.includes('/assets/pollen-hero.webp'));
-  assert.ok(fs.existsSync(path.join(root, 'assets', 'pollen-hero.webp')));
+  for (const asset of [
+    '/assets/botanical/hero-spring.webp',
+    '/assets/botanical/hero-spring-dark.webp',
+    '/assets/botanical/hero-winter.webp',
+    '/assets/botanical/hero-winter-dark.webp',
+    '/assets/botanical/rain-leaf.webp',
+    '/assets/botanical/rain-leaf-dark.webp',
+    '/assets/botanical/icon-birke.webp',
+    '/assets/botanical/icon-graeser.webp',
+    '/assets/botanical/icon-hasel.webp',
+    '/assets/botanical/icon-erle.webp',
+    '/assets/botanical/icon-beifuss.webp',
+    '/assets/botanical/icon-ambrosia.webp',
+    '/assets/fonts/PlusJakartaSans-Variable.woff2',
+  ]) {
+    assert.ok(precached.includes(asset), 'missing shell asset ' + asset);
+    assert.ok(fs.existsSync(path.join(root, asset.slice(1))), 'missing file ' + asset);
+  }
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.webmanifest'), 'utf8'));
   for (const icon of manifest.icons) assert.ok(precached.includes(icon.src), 'missing manifest icon ' + icon.src);
   assert.equal(precached.some(p => p.includes('/.netlify/functions/')), false, 'API responses must not be cached');

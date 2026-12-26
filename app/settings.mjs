@@ -16,8 +16,8 @@ function applyTheme(theme) {
     document.documentElement.removeAttribute('data-theme');
   }
   for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
-    if (theme === 'light' || theme === 'dark') meta.content = theme === 'light' ? '#F7F6F0' : '#101C1B';
-    else meta.content = meta.getAttribute('media')?.includes('dark') ? '#101C1B' : '#F7F6F0';
+    if (theme === 'light' || theme === 'dark') meta.content = theme === 'light' ? '#F4F6F2' : '#0F1A18';
+    else meta.content = meta.getAttribute('media')?.includes('dark') ? '#0F1A18' : '#F4F6F2';
   }
   const label = document.getElementById('themeToggleLabel');
   if (label) label.textContent = THEME_LABELS[theme] ?? THEME_LABELS.system;

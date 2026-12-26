@@ -205,19 +205,20 @@ Allergene, Historie und Push-Abonnements bleiben kompatibel.
   des zuständigen Accounts aktiv sein. Die App verschickt keine zusätzlichen
   Alarm-E-Mails und erzeugt keine Test-Pushs an Abonnenten.
 
-### UI-Redesign „Verdant“
+### UI-Redesign „Klar“
 
-Die neue Oberfläche nutzt eine eigens generierte botanische Fotografie als
-rein dekorativen Hintergrund, eine kompakte 7-Tage-Prognose auf Basis der
-vorhandenen Belastungskategorien, lesbare Messwerte und eine mobile
-Navigation zu Übersicht, Tagebuch und Einstellungen. Die Prognose- und
+Die Oberfläche nutzt eine ruhige Kartenfläche, die Schrift Plus Jakarta Sans
+(selbst gehostet) und dezente botanische Illustrationen rechts in der
+Tageskarte. Aktive Belastung zeigt Birkenkätzchen und Gräser, ruhige oder
+fehlende Werte einen Winterzweig. Die 7-Tage-Prognose steht ohne seitliches
+Scrollen nebeneinander. Ruhige Pollenarten erscheinen als Chips unter
+„Kein Flug“, „Außerhalb der Saison“ und „Keine Daten“. Die Prognose- und
 Verlaufsbalken visualisieren Kategorien, **keinen** einheitlichen
 medizinischen Risikoindex. Quellenwarnungen bleiben sichtbar; die
 detaillierten Herkunftsangaben lassen sich ausklappen. Fehlende Werte
 bleiben ausdrücklich von einer bestätigten Null unterschieden.
 
-Art Direction: mit Canva erzeugte botanische Bildstudie; finales
-eigenständiges Bildmotiv lokal als optimiertes WebP (ImageGen). Das Bild
-wird zusammen mit dem App-Shell gecacht; keine zusätzliche Verbindung zu
-einem Design- oder Bilddienst erforderlich. App-Icon, API, Symptomdaten,
-Benachrichtigungen und Monitoring bleiben unverändert.
+Schrift und Illustrationen liegen lokal im App-Shell und werden mit ihm
+gecacht; es gibt keine Laufzeitverbindung zu einem Font- oder Bilddienst.
+App-Icon, API, Symptomdaten, Benachrichtigungen und Monitoring bleiben
+unverändert.
