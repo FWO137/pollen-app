@@ -127,6 +127,7 @@ test.describe('refresh race condition', () => {
 
     // Fire the manual refresh (request #2) while #1 is still in flight.
     await page.waitForTimeout(150);
+    await page.click('#chooseLocationBtn');
     await page.click('#geoBtn');
 
     // Let both requests fully resolve.
@@ -297,8 +298,12 @@ test.describe('7-day forecast tabs', () => {
     await expect(page.locator('.pollen-list')).toBeVisible();
     await expect(page.locator('.day-tab')).toHaveCount(7);
     await expect(page.locator('.day-tab').first()).toHaveText(/Heute/);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    const forecastBox = await page.locator('#dayTabs').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    expect(forecastBox.scroll).toBeLessThanOrEqual(forecastBox.client + 1);
 
-    // Jump to the last tab (forces the strip to scroll, since 7 tabs don't fit on a phone width).
+    // All seven days stay reachable on a phone-width forecast row.
     await page.locator('.day-tab').last().click();
     await expect(page.locator('.day-tab').last()).toHaveAttribute('aria-selected', 'true');
 
@@ -463,6 +468,7 @@ test.describe('calendar history independent of push', () => {
     await expect(trendDot(page, '2026-08-17')).toHaveClass(/l-high/);
     await context.setOffline(false);
     await page.evaluate(() => { navigator.geolocation.getCurrentPosition = (_success, error) => error({ code: 1, message: 'denied' }); });
+    await page.click('#chooseLocationBtn');
     await page.click('#geoBtn');
     await page.click('#openPickerBtn');
     await page.locator('.picker-pill', { hasText: 'Wien' }).click();
@@ -658,6 +664,7 @@ test.describe('manual location and a failed GPS refresh', () => {
         error({ code: 1, message: 'denied' });
       };
     });
+    await page.click('#chooseLocationBtn');
     await page.click('#geoBtn');
 
     await expect(page.locator('.pollen-list')).toBeVisible();
@@ -802,6 +809,7 @@ test.describe('data quality and source transparency', () => {
     await expect(page.locator('.p-row[data-pollen="grass"]')).toBeVisible();
     fail = true;
     await page.evaluate(() => { navigator.geolocation.getCurrentPosition = (_success, error) => error({ code: 1 }); });
+    await page.click('#chooseLocationBtn');
     await page.click('#geoBtn');
     await page.click('#openPickerBtn');
     await page.locator('.picker-pill', { hasText: 'Wien' }).click();
@@ -852,7 +860,10 @@ test('Verdant: mobile navigation preserves diary draft and opens source and alle
   await page.route('**/air-quality-api.open-meteo.com/**', route => route.fulfill({ json: OM_FIXTURE }));
   await page.goto('/');
   await expect(page.locator('.hero-level')).toBeVisible();
-  expect((await page.request.get('/assets/pollen-hero.webp')).ok()).toBe(true);
+  expect((await page.request.get('/assets/botanical/hero-spring.webp')).ok()).toBe(true);
+  expect((await page.request.get('/assets/fonts/PlusJakartaSans-Variable.woff2')).ok()).toBe(true);
+  await expect(page.locator('#chooseLocationBtn')).toBeVisible();
+  await expect(page.locator('.location-actions')).toHaveCount(0);
   await expect(page.locator('.data-notice').first()).toBeVisible();
   await expect(page.locator('.source-details')).not.toHaveAttribute('open', '');
   await page.locator('.source-details summary').click();

@@ -14,7 +14,7 @@
 // touches same-origin shell assets and leaves every API call (DWD/LGL
 // redirects, Open-Meteo) to pass straight through untouched.
 
-const CACHE_NAME = 'pollen-shell-v6';
+const CACHE_NAME = 'pollen-shell-v7';
 const SHELL_PATHS = [
   '/',
   '/index.html',
@@ -31,7 +31,19 @@ const SHELL_PATHS = [
   '/app/state.mjs',
   '/app/storage.mjs',
   '/app/styles.css',
-  '/assets/pollen-hero.webp',
+  '/assets/fonts/PlusJakartaSans-Variable.woff2',
+  '/assets/botanical/hero-spring.webp',
+  '/assets/botanical/hero-spring-dark.webp',
+  '/assets/botanical/hero-winter.webp',
+  '/assets/botanical/hero-winter-dark.webp',
+  '/assets/botanical/rain-leaf.webp',
+  '/assets/botanical/rain-leaf-dark.webp',
+  '/assets/botanical/icon-birke.webp',
+  '/assets/botanical/icon-graeser.webp',
+  '/assets/botanical/icon-hasel.webp',
+  '/assets/botanical/icon-erle.webp',
+  '/assets/botanical/icon-beifuss.webp',
+  '/assets/botanical/icon-ambrosia.webp',
   '/app/ui/forecast.mjs',
   '/app/ui/status.mjs',
   '/app/ui/health.mjs',

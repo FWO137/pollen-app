@@ -3,6 +3,32 @@ import { state, isMine } from '../state.mjs';
 import { setGlow, announce, showError } from './status.mjs';
 import { renderSymptomSection } from './symptoms.mjs';
 
+const POLLEN_ICONS = {
+  hazel: 'icon-hasel',
+  alder: 'icon-erle',
+  birch: 'icon-birke',
+  grass: 'icon-graeser',
+  mugwort: 'icon-beifuss',
+  ragweed: 'icon-ambrosia',
+};
+const LEVEL_SHORT = { none: 'Kaum', low: 'Gering', medium: 'Mittel', high: 'Hoch', 'very-high': 'Sehr hoch' };
+const SCALE_LABELS = ['Kaum', 'Gering', 'Mittel', 'Hoch', 'Sehr hoch'];
+
+function pollenIconHtml(key, size = '') {
+  const file = POLLEN_ICONS[key];
+  const sizeClass = size ? ` p-icon-${size}` : '';
+  if (file) {
+    return `<span class="p-icon${sizeClass}" aria-hidden="true"><img src="/assets/botanical/${file}.webp" alt=""></span>`;
+  }
+  return `<span class="p-icon p-icon-fallback${sizeClass}" aria-hidden="true"></span>`;
+}
+
+function splitSummary(label) {
+  const cut = label.lastIndexOf(' ');
+  if (cut < 0) return { word: label, rest: '' };
+  return { word: label.slice(0, cut), rest: label.slice(cut + 1) };
+}
+
 // Overall level & dominant pollen for one day — only counting the
 // user's own allergens once a "Meine Allergene" selection is active.
 function daySummary(dayData) {
@@ -42,27 +68,38 @@ export function renderHero(dayData) {
   const rainExpected = overall != null && overall !== 'none' && rainMm != null && rainMm >= RAIN_THRESHOLD_MM;
   const todayStr = berlinDateStr();
   const rainHtml = rainExpected
-    ? `<div class="rain-hint"><span class="ri" aria-hidden="true">🌧️</span>Regen ${dayData.date === todayStr ? 'heute' : 'an diesem Tag'} erwartet – die Belastung sinkt dann oft.</div>`
+    ? `<div class="rain-hint"><img class="rain-leaf-light" src="/assets/botanical/rain-leaf.webp" alt=""><img class="rain-leaf-dark" src="/assets/botanical/rain-leaf-dark.webp" alt="">Regen ${dayData.date === todayStr ? 'heute' : 'an diesem Tag'} erwartet – die Belastung sinkt dann oft.</div>`
     : '';
+  const season = overall && overall !== 'none' ? 'spring' : 'winter';
+  const heading = splitSummary(summaryLabel);
 
   const summaryEl = document.getElementById('summary');
   summaryEl.style.display = 'block';
   document.getElementById('forecastBlock').hidden = false;
   summaryEl.innerHTML = `
-    <div class="hero l-${overall ?? 'unknown'}">
-      <div class="hero-top"><div class="hero-eyebrow">Pollenbelastung${state.allergens ? ' · Meine Allergene' : ''}</div>
-        <span class="hero-date">${dayData.date === todayStr ? 'Heute · ' : ''}${fmtDate(dayData.date)}</span></div>
-      <div class="hero-main">
-        <h1 class="hero-level l-${overall ?? 'unknown'}">${summaryLabel}</h1>
+    <div class="hero l-${overall ?? 'unknown'} hero-season-${season}">
+      <div class="hero-accent" aria-hidden="true"></div>
+      <div class="hero-art" aria-hidden="true">
+        <img class="hero-art-spring hero-art-light" src="/assets/botanical/hero-spring.webp" alt="">
+        <img class="hero-art-spring hero-art-dark" src="/assets/botanical/hero-spring-dark.webp" alt="">
+        <img class="hero-art-winter hero-art-light" src="/assets/botanical/hero-winter.webp" alt="">
+        <img class="hero-art-winter hero-art-dark" src="/assets/botanical/hero-winter-dark.webp" alt="">
+      </div>
+      <div class="hero-copy">
+        <span class="hero-date">${dayData.date === todayStr ? 'Heute · ' : ''}${new Date(dayData.date + 'T12:00:00').toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long' })}</span>
+        <div class="hero-eyebrow">Pollenbelastung${state.allergens ? ' · Meine Allergene' : ''}</div>
+        <h1 class="hero-level l-${overall ?? 'unknown'}"><span class="hero-level-word">${heading.word}</span>${heading.rest ? ` <span class="hero-level-rest">${heading.rest}</span>` : ''}</h1>
         <div class="hero-meta"><span>${dominantLabel}</span></div>
       </div>
-      <div class="hero-meter" aria-hidden="true">${LEVELS.map((level, i) => '<span class="l-' + level + (levelIndex === i ? ' current' : '') + (levelIndex > i ? ' filled' : '') + '"></span>').join('')}</div>
-      <div class="hero-scale" aria-hidden="true"><span>Kaum</span><span>Sehr hoch</span></div>
+      <div class="hero-scale-wrap">
+        <div class="hero-meter" aria-hidden="true">${LEVELS.map((level, i) => '<span class="l-' + level + (levelIndex === i ? ' current' : '') + (levelIndex > i ? ' filled' : '') + '"></span>').join('')}</div>
+        <div class="hero-scale" aria-hidden="true">${SCALE_LABELS.map(label => `<span>${label}</span>`).join('')}</div>
+      </div>
+      ${rainHtml}
       <div class="hero-bottom">
         <div class="quality-coverage"><span class="coverage-value">${coverage.available}/${coverage.total}</span> <span>Pollenarten mit aktuellen Werten${state.cachedView ? '<br>Zwischengespeichert' : ''}</span></div>
         <button class="hero-refresh" type="button" id="refreshDataBtn"><span class="refresh-symbol" aria-hidden="true">↻</span>Aktualisieren</button>
       </div>
-      ${rainHtml}
     </div>`;
 
   const dominantText = dominant && domIdx > 0 ? `, Hauptbelastung ${dominant.name}` : '';
@@ -87,7 +124,6 @@ export function render() {
     dwd: 'DWD',
     om: 'Open-Meteo',
   };
-  const LEVEL_SHORT = { none: 'Kaum', low: 'Gering', medium: 'Mittel', high: 'Hoch', 'very-high': 'Sehr hoch' };
   const SOURCE_SHORT = { lgl: 'ePIN · Messung', dwd: 'DWD · Prognose', om: 'OM · Modell' };
   const usedSources = new Map();
   for (const p of POLLEN) {
@@ -147,7 +183,7 @@ export function render() {
     row.style.setProperty('--pct', `${disp.pct ?? 0}%`);
     const valueHtml = `${disp.value}<span class="u">${disp.unit}</span>`;
     row.innerHTML = `
-      <div class="p-name"><span class="p-indicator" aria-hidden="true"></span><span class="p-copy"><span class="p-title">${p.name}</span><span class="p-source">${SOURCE_SHORT[entry.source]}</span></span></div>
+      <div class="p-name">${pollenIconHtml(p.key)}<span class="p-copy"><span class="p-title">${p.name}</span><span class="p-source">${SOURCE_SHORT[entry.source]}</span></span></div>
       <div class="p-track"><div class="p-fill"></div></div>
       <div class="p-val"><span class="p-category">${LEVEL_SHORT[entry.level]}</span><span class="p-measurement">${valueHtml}</span></div>`;
     const sourceDetail = row.querySelector('.p-source');
@@ -173,15 +209,22 @@ export function render() {
     .map(p => {
       const entry = dayData.pollens[p.key];
       const provenance = entry ? ` <small class="np-source">(${SOURCE_SHORT[entry.source]}${entry.source === 'om' && entry.sampleCount < (entry.expectedSamples ?? 24) ? ' · Teilwerte' : ''})</small>` : '';
-      return `<span class="np-item${isMine(p.key) ? '' : ' not-mine'}" data-pollen="${p.key}">${p.name}${provenance}</span>`;
+      return `<span class="np-item${isMine(p.key) ? '' : ' not-mine'}" data-pollen="${p.key}">${pollenIconHtml(p.key, 'sm')}${p.name}${provenance}</span>`;
     })
-    .join(' · ');
+    .join('');
+
+  if (!active.length) {
+    const empty = document.createElement('div');
+    empty.className = 'quiet-empty';
+    empty.innerHTML = '<strong>Gerade fliegen keine Pollen</strong><span>Alle verfügbaren Arten liegen bei „Kaum“.</span>';
+    list.appendChild(empty);
+  }
 
   if (noFlightInSeason.length > 0) {
     const nf = document.createElement('div');
     nf.className = 'no-pollen';
     nf.innerHTML = `
-      <span class="np-label">Kein Flug in Daten</span>
+      <span class="np-label">Kein Flug</span>
       <span class="np-list">${npItems(noFlightInSeason)}</span>`;
     list.appendChild(nf);
   }
@@ -190,7 +233,7 @@ export function render() {
     const nf = document.createElement('div');
     nf.className = 'no-pollen';
     nf.innerHTML = `
-      <span class="np-label">Außerhalb der Saison · 0</span>
+      <span class="np-label">Außerhalb der Saison</span>
       <span class="np-list">${npItems(noFlightOutOfSeason)}</span>`;
     list.appendChild(nf);
   }
@@ -354,8 +397,8 @@ export function renderDayTabs() {
     btn.setAttribute('role', 'tab');
     btn.setAttribute('aria-selected', String(i === state.selectedDay));
     const level = days[i] ? daySummary(days[i]).overall : null;
-    const short = { none: 'Kaum', low: 'Gering', medium: 'Mittel', high: 'Hoch', 'very-high': 'Sehr hoch' }[level] ?? 'Keine Daten';
-    btn.innerHTML = `<span class="tab-day">${label}</span><span class="tab-date">${d.toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })}</span><span class="tab-chart" aria-hidden="true"><span class="tab-bar l-${level ?? 'unknown'}"></span></span><span class="tab-level l-${level ?? 'unknown'}">${short}</span>`;
+    const short = LEVEL_SHORT[level] ?? 'Keine Daten';
+    btn.innerHTML = `<span class="tab-day">${label}</span><span class="tab-date">${d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' })}</span><span class="tab-chart" aria-hidden="true"><span class="tab-bar l-${level ?? 'unknown'}"></span></span><span class="tab-dot l-${level ?? 'unknown'}" aria-hidden="true"></span><span class="tab-level l-${level ?? 'unknown'}">${short}</span>`;
     btn.setAttribute('aria-label', label + ', ' + d.toLocaleDateString('de-DE') + ', ' + (SUMMARY_DE[level] ?? 'Keine Daten'));
     btn.disabled = !days[i];
     frag.appendChild(btn);
